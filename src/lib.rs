@@ -1,15 +1,16 @@
-#![forbid(unsafe_code)]
+//! Guards the table of open files that all programs on a Mac share.
 
-pub fn greet(name: &str) -> String {
-    format!("hello, {name}")
-}
-
+pub mod cli;
+pub mod culprit;
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn greets() {
-        assert_eq!(greet("world"), "hello, world");
-    }
-}
+mod fake;
+pub mod guard;
+pub mod journal;
+pub mod kernel;
+pub mod list;
+pub mod notice;
+pub mod service;
+pub mod settings;
+pub mod system;
+pub mod text;
+pub mod watch;

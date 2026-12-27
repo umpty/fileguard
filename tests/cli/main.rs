@@ -1,9 +1,18 @@
-use std::process::Command;
+//! Runs the program the way a user does. Every limit here is a few thousand files above what is
+//! open already, and no test opens more than 6,000.
 
+mod common;
+mod help;
+mod list;
+#[path = "../../live/runaway.rs"]
+mod runaway;
+mod service;
+mod status;
+mod watch;
+
+/// Not a test: `common::runaway` starts this file again under another name to run it.
 #[test]
-fn prints_greeting() {
-    let binary = env!("CARGO_BIN_EXE_fileguard");
-    let output = Command::new(binary).output().unwrap();
-    assert!(output.status.success());
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "hello, world\n");
+#[ignore = "opens files until it is stopped"]
+fn open_files() {
+    runaway::main().unwrap();
 }
