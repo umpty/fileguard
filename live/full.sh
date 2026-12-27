@@ -89,7 +89,7 @@ begin full --warn 85% --end 99% --least 5% --never kept
 RUNAWAY="8000" "$work/kept" > /dev/null 2>&1 &
 kept=$!
 rest 1
-RUNAWAY="60000 0 4" bash -c 'exec "$0"' "$work/runaway" > "$work/full.out" 2>&1 &
+RUNAWAY="45000 0 4" bash -c 'exec "$0"' "$work/runaway" > "$work/full.out" 2>&1 &
 culprit=$!
 wait_until_gone "$culprit" || true
 finish 14
