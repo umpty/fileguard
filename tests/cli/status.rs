@@ -78,10 +78,7 @@ fn tells_the_limits_and_what_is_wrong() {
 #[test]
 fn a_dry_run_changes_nothing() {
     let home = tempfile::tempdir().unwrap();
-    for (command, part) in [
-        ("on", "would write "),
-        ("off", "would stop the guard and remove "),
-    ] {
+    for (command, part) in [("on", "would make "), ("off", "would stop the guard\n")] {
         let output = at_home(home.path(), &[command, "--dry-run"]);
         assert!(output.status.success());
         let said = text(&output.stdout);

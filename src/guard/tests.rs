@@ -127,6 +127,41 @@ fn a_slow_leak_is_not_taken_for_normal() {
 }
 
 #[test]
+fn warns_before_a_virtual_machine_is_ended() {
+    for (settings, text) in [
+        (
+            "end = 40%",
+            "If that goes on it is ended, with everything that runs in it.",
+        ),
+        ("", "25,000 of 100,000 are in use."),
+    ] {
+        let mut run = Run::new(settings, vec![process(10, 100), process(20, 100)]);
+        let machine = "/System/Library/com.apple.Virtualization.VirtualMachine";
+        run.system.paths.insert(10, machine.into());
+        run.system
+            .paths
+            .insert(20, "/Applications/Docker.app/x".into());
+        run.system.responsible.insert(10, 20);
+        run.system.set(10, 24_900);
+        run.look(1000);
+        assert_eq!(
+            run.notices,
+            [format!(
+                "virtual machine of Docker opened 24,800 files / {text}"
+            )]
+        );
+        assert_eq!(run.said("ending it stops everything that runs in it"), 1);
+        run.system.set(10, 50_000);
+        run.look(1000);
+        run.look(20);
+        assert_eq!(
+            run.said("gone: 10 virtual machine of Docker"),
+            settings.len().min(1)
+        );
+    }
+}
+
+#[test]
 fn does_not_flutter_around_the_limit() {
     let mut run = Run::new("", vec![process(10, 100)]);
     for _ in 0..50 {
@@ -300,7 +335,7 @@ fn one_that_does_not_die_does_not_stop_the_guard() {
 
 #[test]
 fn one_that_comes_back_is_ended_each_time() {
-    let mut run = Run::new("end = 40%", vec![process(9, 19_000)]);
+    let mut run = Run::new("end = 40%", Vec::new());
     for pid in 20..25 {
         let mut again = process(pid, 45_000);
         again.command = "loop".into();
@@ -309,12 +344,14 @@ fn one_that_comes_back_is_ended_each_time() {
         run.look(20);
     }
     assert_eq!(run.signals().len(), 5);
-    assert!(
-        run.notices
-            .last()
-            .unwrap()
-            .starts_with("Ended loop 5 times / ")
-    );
+    assert_eq!(run.said("calm again"), 5);
+    let last = run.notices.last().unwrap();
+    assert!(last.starts_with("Ended loop 5 times / "), "{last}");
+    run.system.set(30, 45_000);
+    run.look(3_600_000);
+    run.look(20);
+    let last = run.notices.last().unwrap();
+    assert!(last.starts_with("Ended program30 / "), "{last}");
 }
 
 #[test]

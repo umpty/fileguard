@@ -4,18 +4,21 @@ use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use clap::{ArgAction, Args, CommandFactory, Parser, Subcommand};
 use clap_complete::Shell;
 use serde::Serialize;
 
-use crate::culprit::is_meant;
+use crate::app;
+use crate::banner::{self, Shown};
+use crate::culprit::is_listed;
 use crate::journal::{Journal, Log};
 use crate::kernel::{Mac, effective_user};
 use crate::list::list;
-use crate::notice::Way;
+use crate::notice::{FORBIDDEN, Way, introduce};
 use crate::service::{Place, has_administrator};
-use crate::settings::{End, Limit, Read, Settings, Warn};
+use crate::settings::{End, Limit, Problem as Wrong, Read, Settings, Warn};
 use crate::system::{System, Table};
 use crate::text::{Number, clean, length, many, percent};
 use crate::watch::{self, Order, watch};
@@ -45,8 +48,11 @@ than the number of files that are open. Sockets, pipes and the like count too.
 
 --json prints one document:
   open, limit         the table of open files of the whole system
-  processes           pid, parent, user, files, name and path of each, the most
-                      files first. path is null when the system does not tell it
+  processes           pid, parent, user, files, name, application and path of
+                      each, the most files first. application is the program it
+                      works for, or null. path is null when it is not known
+  left_out            processes that --all would add, and left_out_files the
+                      number of their files
   not_counted         processes of the system and of other users, whose files
                       only an administrator may see
   not_counted_files   how many open files are theirs, at least";
@@ -54,7 +60,7 @@ than the number of files that are open. Sockets, pipes and the like count too.
 const WATCH_HELP: &str = "\
 A limit is a share of all files that the system can have open, such as 20%, or
 a number of files. For --warn, auto is 20%, and at least 12,000 files or half of
-all, because a small Mac has fewer. Options go before the settings file.
+all, because a small Mac has fewer. An option wins over the settings file.
 
 Without --log it writes to this terminal and stops when the settings are wrong.
 With --log, as fileguard on uses it, it then goes on with the defaults and ends
@@ -115,6 +121,14 @@ enum Action {
     Completions { shell: Shell },
     /// Print the manual page
     Man,
+    /// Show one notification. For the application that fileguard on makes
+    #[command(hide = true)]
+    Notice {
+        #[arg(long, default_value_t = 10)]
+        wait: u64,
+        title: String,
+        text: String,
+    },
 }
 
 #[derive(Args)]
@@ -231,6 +245,14 @@ fn run(arguments: Arguments) -> Result<u8, Failure> {
             clap_mangen::Man::new(Arguments::command()).render(&mut page)?;
             print(&page)
         }
+        Action::Notice { wait, title, text } => Ok(
+            match banner::show(&title, &text, Duration::from_secs(wait))? {
+                Shown::Yes => 0,
+                Shown::Failed => 1,
+                Shown::Undecided => 3,
+                Shown::Forbidden => FORBIDDEN,
+            },
+        ),
     }
 }
 
@@ -273,7 +295,10 @@ fn start_watch(arguments: &WatchArguments) -> Result<u8, Failure> {
     arguments.apply(&mut read.settings);
     let read = read.checked(table);
     if let (Some(problem), None) = (&read.problem, &arguments.log) {
-        return Err(format!("{shown}: {problem}").into());
+        return Err(match problem {
+            Wrong::Limits(_) => problem.to_string().into(),
+            _ => format!("{shown}: {problem}").into(),
+        });
     }
     let settings = match read.problem {
         Some(_) => read.safe(),
@@ -283,11 +308,20 @@ fn start_watch(arguments: &WatchArguments) -> Result<u8, Failure> {
         Some(log) => Journal::Log(Log::open(log)?),
         None => Journal::Output(io::stdout()),
     };
+    let application = place().ok().map(|place| place.application);
+    let mut unknown = read.unknown;
+    if let (Some(application), Some(_)) = (&application, &arguments.log)
+        && application.exists()
+        && let Err(error) = app::make(application, &std::env::current_exe()?)
+    {
+        unknown.push(format!("notifications come from another program: {error}"));
+    }
     let signal = watch(
         Order {
             settings,
             source,
-            unknown: read.unknown,
+            unknown,
+            application,
             problem: read.problem,
             shown: arguments
                 .log
@@ -320,12 +354,26 @@ fn turn_on(arguments: &SwitchArguments) -> Result<u8, Failure> {
     );
     if arguments.dry_run {
         return print(
-            format!("would write {agent} and start it\nsettings {settings}\nlog      {log}\n")
+            format!(
+                "would make {}\nwould write {agent} and start it\nsettings {settings}\nlog      {log}\n",
+                clean(&place.application.to_string_lossy())
+            )
                 .as_bytes(),
         );
     }
-    let program = std::env::current_exe()?;
-    let pid = place.turn_on(&std::path::absolute(program)?)?;
+    let program = std::path::absolute(std::env::current_exe()?)?;
+    app::make(&place.application, &program)
+        .map_err(|error| format!("cannot make the application for notifications: {error}"))?;
+    let pid = place.turn_on(&program)?;
+    let settings_now = Read::file(&place.settings).settings;
+    if settings_now.notify == Way::Screen {
+        let table = read_table(&mut Mac::new()?)?;
+        let from = Number(settings_now.warn.of(table.limit));
+        let text = format!("It warns from {from} open files.");
+        if let Err(error) = introduce(&place.application, "The guard is on", &text) {
+            writeln!(io::stderr(), "{NAME}: no notification now: {error}")?;
+        }
+    }
     print(format!("on, as process {pid}\nsettings {settings}\nlog      {log}\n").as_bytes())
 }
 
@@ -333,7 +381,13 @@ fn turn_off(arguments: &SwitchArguments) -> Result<u8, Failure> {
     let place = place()?;
     if arguments.dry_run {
         let agent = clean(&place.agent.to_string_lossy());
-        return print(format!("would stop the guard and remove {agent}\n").as_bytes());
+        return print(
+            format!(
+                "would stop the guard\nwould remove {agent}\nwould remove {}\n",
+                clean(&place.application.to_string_lossy())
+            )
+            .as_bytes(),
+        );
     }
     let text = if place.turn_off()? {
         format!(
@@ -393,18 +447,17 @@ fn meant(mac: &mut Mac, never: &[String]) -> Vec<Entry> {
     if never.is_empty() {
         return Vec::new();
     }
-    let processes: Vec<_> = mac
-        .processes()
-        .into_iter()
-        .map(|process| (mac.path(process.pid), process.command))
-        .collect();
+    let processes = mac.processes();
     never
         .iter()
         .map(|entry| Entry {
             entry: entry.clone(),
             processes: processes
                 .iter()
-                .filter(|(path, command)| is_meant(entry, command, path.as_deref()))
+                .filter(|process| {
+                    let path = mac.path(process.pid);
+                    is_listed(std::slice::from_ref(entry), process, path.as_deref(), mac)
+                })
                 .count(),
         })
         .collect()

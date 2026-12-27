@@ -46,10 +46,16 @@ grep -q 'watches as process' "$HOME/Library/Logs/fileguard/guard.log"
 check sudo "$guard"
 sudo test ! -e "/Library/LaunchDaemons/$label.plist"
 
+# As Homebrew does it: a link to a directory with the version in its name, and the old one is removed.
+mkdir "$work/1" "$work/2"
+mv "$guard" "$work/1/fileguard"
+ln -s 1/fileguard "$guard"
 "$guard" on
+grep -q "<string>$guard</string>" "$HOME/Library/LaunchAgents/$label.plist"
 first=$(process "$guard")
-cp "$guard" "$work/newer"
-mv "$work/newer" "$guard"
+cp "$work/1/fileguard" "$work/2/fileguard"
+ln -sfn 2/fileguard "$guard"
+rm -r "$work/1"
 echo 'warn = 11,111' > "$HOME/Library/Application Support/fileguard/settings"
 for _ in {1..150}; do
   if grep -q 'warn at 11,111' "$HOME/Library/Logs/fileguard/guard.log"; then break; fi
@@ -57,5 +63,6 @@ for _ in {1..150}; do
 done
 grep -q 'warn at 11,111' "$HOME/Library/Logs/fileguard/guard.log"
 test "$(process "$guard")" = "$first"
+lsof -a -p "$first" -d txt | grep -q "$work/2/fileguard"
 echo "ok   takes over a new version and new settings in the same process"
 "$guard" off

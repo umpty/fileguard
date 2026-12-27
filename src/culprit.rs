@@ -4,10 +4,10 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Component, Path};
 
+use crate::program::{application, is_virtual_machine};
 use crate::system::{Process, System, Target};
 
 const FIRST_USER: u32 = 500;
-const VIRTUAL_MACHINE: &str = "com.apple.Virtualization.VirtualMachine";
 
 /// Why a process is never ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,8 +120,29 @@ fn is_system(process: &Process, path: Option<&Path>) -> bool {
             .any(|user| *user < FIRST_USER || i32::try_from(*user).is_err())
         || path.is_some_and(|path| {
             (path.starts_with("/System") || path.starts_with("/usr/libexec"))
-                && path.file_name().is_none_or(|name| name != VIRTUAL_MACHINE)
+                && !is_virtual_machine(Some(path))
         })
+}
+
+/// Whether one of the entries means this process. The virtual machine of an application is meant
+/// by the name of that application, because nobody knows it by another name.
+pub fn is_listed(
+    never: &[String],
+    process: &Process,
+    path: Option<&Path>,
+    system: &mut impl System,
+) -> bool {
+    let owner = if !never.is_empty() && is_virtual_machine(path) {
+        application(system, process)
+    } else {
+        None
+    };
+    never.iter().any(|entry| {
+        is_meant(entry, &process.command, path)
+            || owner
+                .as_deref()
+                .is_some_and(|owner| is_meant(entry, owner, None))
+    })
 }
 
 /// Tells why a process may not be ended, or nothing when it may.
@@ -137,10 +158,7 @@ pub(crate) fn protection(
     let path = system.path(process.pid);
     if is_system(process, path.as_deref()) {
         Some(Reason::System)
-    } else if never
-        .iter()
-        .any(|entry| is_meant(entry, &process.command, path.as_deref()))
-    {
+    } else if is_listed(never, process, path.as_deref(), system) {
         Some(Reason::Listed)
     } else if process.target().is_none() || process.files.is_none() {
         Some(Reason::Unseen)
@@ -324,6 +342,28 @@ mod tests {
         let mut unknown = process(9, 1);
         unknown.version = None;
         assert_eq!(why(&unknown, None), Some(Reason::Unseen));
+    }
+
+    #[test]
+    fn a_virtual_machine_is_kept_with_its_application() {
+        let mut system = Fake::default();
+        let machine = "/System/Library/Frameworks/Virtualization.framework/com.apple.Virtualization.VirtualMachine";
+        system.paths.insert(10, machine.into());
+        system
+            .paths
+            .insert(20, "/Applications/Docker.app/Contents/MacOS/x".into());
+        system.responsible.insert(10, 20);
+        let mut why = |never: &str| {
+            protection(
+                &process(10, 1),
+                &HashSet::new(),
+                &[never.into()],
+                &mut system,
+            )
+        };
+        assert_eq!(why("Docker"), Some(Reason::Listed));
+        assert_eq!(why("docker.app"), Some(Reason::Listed));
+        assert_eq!(why("UTM"), None);
     }
 
     #[test]

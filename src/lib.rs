@@ -1,5 +1,7 @@
 //! Guards the table of open files that all programs on a Mac share.
 
+pub mod app;
+pub mod banner;
 pub mod cli;
 pub mod culprit;
 #[cfg(test)]
@@ -9,6 +11,7 @@ pub mod journal;
 pub mod kernel;
 pub mod list;
 pub mod notice;
+pub mod program;
 pub mod service;
 pub mod settings;
 pub mod system;

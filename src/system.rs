@@ -78,6 +78,9 @@ pub trait System {
     fn table(&mut self) -> io::Result<Table>;
     fn processes(&mut self) -> Vec<Process>;
     fn path(&mut self, pid: i32) -> Option<PathBuf>;
+    /// The program that a process works for, such as Docker for its virtual machine. The process
+    /// itself when it works for nobody else.
+    fn responsible(&mut self, pid: i32) -> i32;
     fn details(&mut self, pid: i32) -> Details;
     /// How many files would close with this process, estimated from a sample: a file that another
     /// process holds too stays open.

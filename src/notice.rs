@@ -3,13 +3,19 @@
 
 use std::io;
 use std::os::unix::fs::MetadataExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use crate::app;
+
+/// The exit code of `fileguard notice` when the user turned notifications off.
+pub const FORBIDDEN: u8 = 4;
+
 const LONGEST: Duration = Duration::from_secs(15);
-const APART: Duration = Duration::from_secs(30);
+const APART: Duration = Duration::from_secs(10);
 const SCRIPT: &str = "on run argv
 display notification (item 2 of argv) with title (item 1 of argv)
 end run";
@@ -57,16 +63,33 @@ impl std::str::FromStr for Way {
 }
 
 impl Way {
-    fn show(&self, notice: &Notice) -> io::Result<()> {
-        let mut command = match self {
-            Self::Nowhere => return Ok(()),
-            Self::Program(program) => Command::new(program),
+    fn show(&self, notice: &Notice, application: Option<&Path>) -> io::Result<()> {
+        let words = [&notice.title, &notice.text];
+        match self {
+            Self::Nowhere => Ok(()),
+            Self::Program(program) => finish(Command::new(program).args(words), LONGEST),
             Self::Screen if cfg!(debug_assertions) => {
-                return Err(io::Error::other("this is a build for tests"));
+                Err(io::Error::other("this is a build for tests"))
             }
-            Self::Screen => on_screen(crate::kernel::effective_user(), screen_user())?,
-        };
-        run(command.args([&notice.title, &notice.text]), LONGEST)
+            Self::Screen => {
+                let (me, screen) = (crate::kernel::effective_user(), screen_user());
+                if let Some(application) = application.filter(|path| app::is_ready(path)) {
+                    let mut own = as_screen_user(&app::program(application), me, screen)?;
+                    own.args(["notice", "--wait", "10"]).args(words);
+                    match run(&mut own, LONGEST) {
+                        Ok(status) if status.success() => return Ok(()),
+                        Ok(status) if status.code() == Some(FORBIDDEN.into()) => {
+                            return Err(io::Error::other(
+                                "they are turned off for fileguard in System Settings",
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+                let mut script = as_screen_user(Path::new("/usr/bin/osascript"), me, screen)?;
+                finish(script.args(["-e", SCRIPT, "--"]).args(words), LONGEST)
+            }
+        }
     }
 }
 
@@ -87,9 +110,15 @@ fn open(slot: &Mutex<Slot>) -> MutexGuard<'_, Slot> {
 }
 
 impl Notices {
-    /// `memory` is the file that remembers what was shown.
-    pub fn start(way: Way, memory: Option<PathBuf>) -> io::Result<Self> {
-        Self::with(move |notice| way.show(notice), memory, APART)
+    /// `application` is the one that [`crate::app`] made, and `memory` the file that remembers what
+    /// was shown.
+    pub fn start(
+        way: Way,
+        application: Option<PathBuf>,
+        memory: Option<PathBuf>,
+    ) -> io::Result<Self> {
+        let show = move |notice: &Notice| way.show(notice, application.as_deref());
+        Self::with(show, memory, APART)
     }
 
     fn with(
@@ -223,25 +252,48 @@ fn screen_user() -> u32 {
     std::fs::metadata("/dev/console").map_or(0, |console| console.uid())
 }
 
-fn on_screen(me: u32, screen: u32) -> io::Result<Command> {
-    let mut command = if me == 0 {
-        if screen == 0 {
-            return Err(io::Error::other("nobody is logged in at the screen"));
-        }
-        let mut command = Command::new("/bin/launchctl");
-        command.args(["asuser", &screen.to_string(), "/usr/bin/sudo", "-n", "-u"]);
-        command.args([&format!("#{screen}"), "/usr/bin/osascript"]);
-        command
-    } else {
-        Command::new("/usr/bin/osascript")
-    };
-    command.args(["-e", SCRIPT, "--"]);
+/// Shows that the guard is on, which is also when macOS asks whether fileguard may show anything.
+/// Returns at once: the answer can take a while.
+pub fn introduce(application: &Path, title: &str, text: &str) -> io::Result<()> {
+    if cfg!(debug_assertions) {
+        return Ok(());
+    }
+    let me = crate::kernel::effective_user();
+    as_screen_user(&app::program(application), me, screen_user())?
+        .args(["notice", "--wait", "120", title, text])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .map(|_| ())
+}
+
+/// Starts a program as the user at the screen, also when the administrator asks.
+fn as_screen_user(program: &Path, me: u32, screen: u32) -> io::Result<Command> {
+    if me != 0 {
+        return Ok(Command::new(program));
+    }
+    if screen == 0 {
+        return Err(io::Error::other("nobody is logged in at the screen"));
+    }
+    let mut command = Command::new("/bin/launchctl");
+    command.args(["asuser", &screen.to_string(), "/usr/bin/sudo", "-n", "-u"]);
+    command.arg(format!("#{screen}")).arg(program);
     Ok(command)
 }
 
-fn run(command: &mut Command, longest: Duration) -> io::Result<()> {
-    let program = command.get_program().to_owned();
-    let program = crate::text::clean(&program.to_string_lossy());
+fn finish(command: &mut Command, longest: Duration) -> io::Result<()> {
+    let status = run(command, longest)?;
+    if status.success() {
+        return Ok(());
+    }
+    let program = crate::text::clean(&command.get_program().to_string_lossy());
+    Err(io::Error::other(format!("{program} stopped with {status}")))
+}
+
+fn run(command: &mut Command, longest: Duration) -> io::Result<ExitStatus> {
+    let program = crate::text::clean(&command.get_program().to_string_lossy());
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -251,11 +303,7 @@ fn run(command: &mut Command, longest: Duration) -> io::Result<()> {
     let start = Instant::now();
     loop {
         if let Some(status) = child.try_wait()? {
-            return if status.success() {
-                Ok(())
-            } else {
-                Err(io::Error::other(format!("{program} stopped with {status}")))
-            };
+            return Ok(status);
         }
         if start.elapsed() > longest {
             child.kill()?;
@@ -326,6 +374,9 @@ mod tests {
             notices.send(settings("line 1"));
             if start == 0 {
                 assert_eq!(shown.recv().unwrap(), "line 1");
+            } else {
+                let again = shown.recv_timeout(Duration::from_millis(300));
+                assert!(again.is_err(), "shown again at start {start}");
             }
             notices.send(table(&format!("start {start}")));
             assert_eq!(shown.recv().unwrap(), format!("start {start}"));
@@ -361,13 +412,13 @@ mod tests {
         let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
         std::fs::set_permissions(&program, mode).unwrap();
         let way: Way = program.to_str().unwrap().parse().unwrap();
-        way.show(&table("a \"b\" $(c)")).unwrap();
+        way.show(&table("a \"b\" $(c)"), None).unwrap();
         let said = std::fs::read_to_string(program.with_extension("said")).unwrap();
         assert_eq!(said, "2|title a \"b\" $(c)|text|");
         assert_eq!("on".parse(), Ok(Way::Screen));
         assert!("stand-in".parse::<Way>().is_err());
-        assert!(Way::Nowhere.show(&table("x")).is_ok());
-        let refused = Way::Screen.show(&table("x")).unwrap_err();
+        assert!(Way::Nowhere.show(&table("x"), None).is_ok());
+        let refused = Way::Screen.show(&table("x"), None).unwrap_err();
         assert!(refused.to_string().contains("build for tests"));
     }
 
@@ -379,32 +430,33 @@ mod tests {
                 .map(|word| word.to_string_lossy().into_owned())
                 .collect()
         };
-        let mut mine = words(on_screen(501, 501).unwrap());
-        assert_eq!(mine, ["/usr/bin/osascript", "-e", SCRIPT, "--"]);
-        let root = words(on_screen(0, 502).unwrap());
-        let mut expected: Vec<String> = [
-            "/bin/launchctl",
-            "asuser",
-            "502",
-            "/usr/bin/sudo",
-            "-n",
-            "-u",
-            "#502",
-        ]
-        .map(Into::into)
-        .into();
-        expected.append(&mut mine);
-        assert_eq!(root, expected);
-        assert!(on_screen(0, 0).is_err());
+        let program = Path::new("/a/fileguard");
+        let mine = words(as_screen_user(program, 501, 501).unwrap());
+        assert_eq!(mine, ["/a/fileguard"]);
+        let root = words(as_screen_user(program, 0, 502).unwrap());
+        assert_eq!(
+            root,
+            [
+                "/bin/launchctl",
+                "asuser",
+                "502",
+                "/usr/bin/sudo",
+                "-n",
+                "-u",
+                "#502",
+                "/a/fileguard"
+            ]
+        );
+        assert!(as_screen_user(program, 0, 0).is_err());
     }
 
     #[test]
     fn a_program_that_fails_or_hangs_is_an_error() {
         let long = Duration::from_secs(60);
-        assert!(run(&mut Command::new("/usr/bin/true"), long).is_ok());
-        assert!(run(&mut Command::new("/usr/bin/false"), long).is_err());
-        assert!(run(&mut Command::new("/nowhere"), long).is_err());
-        let hanging = run(Command::new("/bin/sleep").arg("60"), Duration::ZERO);
+        assert!(finish(&mut Command::new("/usr/bin/true"), long).is_ok());
+        assert!(finish(&mut Command::new("/usr/bin/false"), long).is_err());
+        assert!(finish(&mut Command::new("/nowhere"), long).is_err());
+        let hanging = finish(Command::new("/bin/sleep").arg("60"), Duration::ZERO);
         assert!(hanging.unwrap_err().to_string().contains("did not end"));
     }
 }

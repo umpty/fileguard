@@ -5,8 +5,9 @@ use std::fmt::Write as _;
 use serde::Serialize;
 
 use crate::culprit::unseen;
+use crate::program::{application, label, name};
 use crate::system::{Process, System, Table};
-use crate::text::{Number, clean, length, many, percent};
+use crate::text::{Number, length, many, percent};
 
 /// The document that `fileguard list --json` prints.
 #[derive(Debug, Serialize)]
@@ -18,8 +19,9 @@ pub struct Listing {
     pub not_counted: usize,
     /// How many of the open files belong to none of the listed processes, at least.
     pub not_counted_files: u64,
-    #[serde(skip)]
-    left_out: (usize, u64),
+    /// Processes that were left out because the list is cut, and how many files they have.
+    pub left_out: usize,
+    pub left_out_files: u64,
 }
 
 #[derive(Debug, Serialize)]
@@ -29,7 +31,11 @@ pub struct Row {
     pub user: u32,
     pub files: u64,
     pub name: String,
+    /// The application it works for, when that is another program.
+    pub application: Option<String>,
     pub path: Option<String>,
+    #[serde(skip)]
+    label: String,
 }
 
 /// Lists the processes with the most files, `top` of them or all.
@@ -46,21 +52,20 @@ pub fn list(system: &mut impl System, table: Table, top: Option<usize>) -> Listi
         limit: table.limit,
         not_counted: processes.len() - counted.len() - rest.len(),
         not_counted_files: unseen(&processes, table.open),
-        left_out: (rest.len(), rest.iter().map(|(files, _)| files).sum()),
+        left_out: rest.len(),
+        left_out_files: rest.iter().map(|(files, _)| files).sum(),
         processes: counted
             .into_iter()
             .map(|(files, process)| {
                 let path = system.path(process.pid);
-                let name = path.as_deref().and_then(|path| path.file_name());
                 Row {
                     pid: process.pid,
                     parent: process.parent,
                     user: process.users[0],
                     files,
-                    name: name.map_or_else(
-                        || process.command.clone(),
-                        |name| name.to_string_lossy().into_owned(),
-                    ),
+                    name: name(&process.command, path.as_deref()),
+                    application: application(system, process),
+                    label: label(system, process),
                     path: path.map(|path| path.to_string_lossy().into_owned()),
                 }
             })
@@ -82,10 +87,10 @@ impl Listing {
                 "{:>9}  {:>6}  {}",
                 Number(row.files),
                 row.pid,
-                clean(&row.name)
+                row.label
             );
         }
-        let (more, files) = self.left_out;
+        let (more, files) = (self.left_out, self.left_out_files);
         if more > 0 || self.not_counted > 0 {
             out.push('\n');
         }
@@ -158,9 +163,10 @@ mod tests {
             json,
             serde_json::json!({
                 "open": 4514, "limit": 100_000, "not_counted": 1, "not_counted_files": 500,
+                "left_out": 2, "left_out_files": 14,
                 "processes": [{
                     "pid": 12, "parent": 1, "user": 501, "files": 4000,
-                    "name": "no\u{1b}de", "path": "/tmp/a\nb/no\u{1b}de"
+                    "name": "no\u{1b}de", "application": null, "path": "/tmp/a\nb/no\u{1b}de"
                 }]
             })
         );

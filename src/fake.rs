@@ -22,6 +22,7 @@ pub(crate) struct Fake {
     pub(crate) base: u64,
     pub(crate) running: Vec<Process>,
     pub(crate) paths: HashMap<i32, PathBuf>,
+    pub(crate) responsible: HashMap<i32, i32>,
     pub(crate) manners: HashMap<i32, Manner>,
     pub(crate) shared: HashMap<i32, u64>,
     pub(crate) signals: Vec<(i32, Signal)>,
@@ -81,6 +82,10 @@ impl System for Fake {
 
     fn path(&mut self, pid: i32) -> Option<PathBuf> {
         self.paths.get(&pid).cloned()
+    }
+
+    fn responsible(&mut self, pid: i32) -> i32 {
+        self.responsible.get(&pid).copied().unwrap_or(pid)
     }
 
     fn details(&mut self, _: i32) -> Details {

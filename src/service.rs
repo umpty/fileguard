@@ -10,11 +10,11 @@ use std::time::{Duration, Instant};
 
 use thiserror::Error;
 
+use crate::app::{self, IDENTIFIER as LABEL};
 use crate::kernel::holder;
 use crate::settings::EXAMPLE;
 use crate::text::clean;
 
-const LABEL: &str = "io.github.umpty.fileguard";
 const LONGEST: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Error)]
@@ -45,6 +45,8 @@ pub struct Place {
     pub agent: PathBuf,
     pub settings: PathBuf,
     pub log: PathBuf,
+    /// The application that notifications come from.
+    pub application: PathBuf,
     /// The administrator runs a copy that no other user can change.
     pub copy: Option<PathBuf>,
 }
@@ -75,6 +77,7 @@ impl Place {
             log: directory("XDG_STATE_HOME")
                 .unwrap_or_else(|| library.join("Logs"))
                 .join("fileguard/guard.log"),
+            application: library.join("Application Support/fileguard/fileguard.app"),
             copy: None,
         })
     }
@@ -88,6 +91,7 @@ impl Place {
             agent: library.join(format!("LaunchDaemons/{LABEL}.plist")),
             settings: own.join("settings"),
             log: library.join("Logs/fileguard/guard.log"),
+            application: own.join("fileguard.app"),
             copy: Some(own.join("fileguard")),
         }
     }
@@ -180,6 +184,11 @@ impl Place {
     /// Turns the guard off. Settings and log stay. Tells whether it was on.
     pub fn turn_off(&self) -> Result<bool, Problem> {
         let was = self.agent.exists() | self.stop()?;
+        app::remove(&self.application).map_err(|cause| Problem::File {
+            what: "remove",
+            path: self.application.clone(),
+            cause,
+        })?;
         match fs::remove_file(&self.agent) {
             Err(cause) if cause.kind() != io::ErrorKind::NotFound => Err(Problem::File {
                 what: "remove",

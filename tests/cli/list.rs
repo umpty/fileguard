@@ -43,3 +43,14 @@ fn shows_twenty_unless_asked() {
     assert_eq!(rows(&["-n", "3"]), 3);
     assert!(rows(&["--all"]) > 20);
 }
+
+#[test]
+fn a_hostile_name_stays_on_its_line() {
+    let _holder = runaway("evil\n  9,999  1 launchd\u{1b}[2J\u{202e}", "", "1500");
+    let mut said = String::new();
+    wait_for("the program is listed", || {
+        said = text(&fileguard(&["--all"]).stdout);
+        said.contains("evil\\u{a}  9,999  1 launchd\\u{1b}[2J\\u{202e}-")
+    });
+    assert!(!said.contains('\u{1b}') && !said.contains('\u{202e}'));
+}

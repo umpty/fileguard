@@ -24,3 +24,4 @@ runs the lint, tests and audit of CI. `make fmt` formats. A change is ready when
 ## Deviations
 
 - macOS only: the table, its limits and the way to read them are different on every other system.
+- `src/banner.rs` is left out of the coverage. It only works inside the application that `fileguard on` makes and shows real notifications. `live/notice.sh` runs it.

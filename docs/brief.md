@@ -79,11 +79,12 @@ Out of scope: a program that fills the table on purpose and hides from the guard
 
 ## Choices
 
-- **Who took it.** Every minute, while all is calm, the guard notes how many files each process has. In an emergency it goes by what each one took since then.
+- **Who took it.** While all is calm, the guard notes every ten minutes how many files each process has, and keeps that for an hour. In an emergency it goes by what each one took since the oldest note, so a slow leak is seen, and a program that always has many files is not blamed.
 - **How often it looks.** Pipes can be opened at 2 million files a second in a test, ordinary files at 150,000 to 300,000. The guard sleeps for as long as the free part of the table takes at the first speed, between 20 ms and 250 ms.
 - **How long it waits after asking.** Half of the time that is left at the present speed, and at most ten seconds.
 - **Files that are shared.** Processes that were forked can hold the same file, and it closes with the last of them. A sample of 64 files tells how many would really close, and the guard goes on until that is enough.
 - **Virtual machines.** The process of a virtual machine is in `/System`, but it is a program of the user, and one of the likely culprits. It is ended like any other, which is like pulling its plug.
+- **Notifications** come from a small application that `fileguard on` makes on the Mac itself, from a copy of the program and the mark, with a signature that has no name. macOS shows the name and the mark of an application only, and nothing here needs a certificate for that. Without that application, or as long as macOS waits for the answer whether fileguard may show anything, they come from Script Editor.
 - **The log** is cut in place, because a second file cannot be opened in an emergency.
 - **`warn = auto`.** A small Mac can have 30,720 files open, and an ordinary day takes a third of that. A flat 20% would warn there all the time.
 

@@ -40,6 +40,7 @@ const SPARE: usize = 1024;
 const SAMPLES: usize = 64;
 
 type SignalWithToken = unsafe extern "C" fn(*mut [u32; 8], c_int) -> c_int;
+type Responsible = unsafe extern "C" fn(c_int) -> c_int;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -53,6 +54,7 @@ pub struct Mac {
     pids: Vec<c_int>,
     descriptors: Vec<Descriptor>,
     signal: Option<SignalWithToken>,
+    responsible: Option<Responsible>,
 }
 
 impl Mac {
@@ -64,6 +66,7 @@ impl Mac {
             pids: vec![0; processes],
             descriptors: vec![Descriptor { number: 0, kind: 0 }; most],
             signal: signal_with_token(),
+            responsible: responsible(),
         })
     }
 
@@ -138,6 +141,15 @@ impl System for Mac {
         let written = unsafe { libc::proc_pidpath(pid, buffer.as_mut_ptr().cast(), size) };
         let length = usize::try_from(written).ok().filter(|length| *length > 0)?;
         Some(OsString::from_vec(buffer[..length.min(buffer.len())].to_vec()).into())
+    }
+
+    fn responsible(&mut self, pid: i32) -> i32 {
+        let Some(ask) = self.responsible else {
+            return pid;
+        };
+        // SAFETY: the function takes a process id and returns one, or a negative number.
+        let found = unsafe { ask(pid) };
+        if found > 0 { found } else { pid }
     }
 
     fn details(&mut self, pid: i32) -> Details {
@@ -351,6 +363,15 @@ fn signal_with_token() -> Option<SignalWithToken> {
     }
 }
 
+fn responsible() -> Option<Responsible> {
+    // SAFETY: the name is that of a function of the system with exactly this signature, or absent.
+    unsafe {
+        let name = c"responsibility_get_pid_responsible_for_pid";
+        let address = libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr());
+        (!address.is_null()).then(|| std::mem::transmute::<*mut c_void, Responsible>(address))
+    }
+}
+
 fn unsigned(bytes: &[u8], at: usize) -> u32 {
     let mut four = [0; 4];
     four.copy_from_slice(&bytes[at..at + 4]);
@@ -514,6 +535,19 @@ mod tests {
         }
         assert_eq!(mac.path(1), Some("/sbin/launchd".into()));
         assert_eq!(mac.path(-1), None);
+    }
+
+    #[test]
+    fn a_child_works_for_what_this_test_works_for() {
+        let mut mac = Mac::new().unwrap();
+        let child = opener(1, 0);
+        let mine = mac.responsible(std::process::id().cast_signed());
+        let of_child = mac.responsible(child.id().cast_signed());
+        end(child);
+        assert_eq!(mine, of_child);
+        assert_eq!(mac.responsible(-5), -5);
+        mac.responsible = None;
+        assert_eq!(mac.responsible(1), 1);
     }
 
     #[test]

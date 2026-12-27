@@ -1,11 +1,12 @@
 //! What to do at each look at the table. Decides and signals, and leaves writing to the caller.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::time::Duration;
 
 use crate::culprit::{Calm, choose, line_of, protection, unseen};
 use crate::notice::{About, Notice};
+use crate::program::{is_virtual_machine, label};
 use crate::settings::Settings;
 use crate::system::{Process, Refusal, Signal, System, Table, Target};
 use crate::text::{Number, clean, length, many, percent};
@@ -25,6 +26,7 @@ const CALM_KEPT: usize = 6;
 const FIRST_REPEAT: Duration = Duration::from_secs(60);
 const LAST_REPEAT: Duration = Duration::from_secs(3600);
 const LOOK_AGAIN: Duration = Duration::from_secs(1);
+const AN_HOUR: Duration = Duration::from_secs(3600);
 const HALF_LIFE: f64 = 0.1;
 const HOLDERS: usize = 5;
 const NAMES: usize = 5;
@@ -51,6 +53,8 @@ pub struct Guard {
     last: Option<(Duration, u64)>,
     speed: f64,
     alarm: Option<Alarm>,
+    /// What was ended in the last hour, to tell when a program keeps coming back.
+    ended: Vec<(Duration, String)>,
 }
 
 struct Alarm {
@@ -67,7 +71,6 @@ struct Alarm {
     closing: Vec<(Duration, u64)>,
     refused: HashSet<Target>,
     nobody: bool,
-    ended: HashMap<String, usize>,
 }
 
 struct Asked {
@@ -92,6 +95,7 @@ impl Guard {
             last: None,
             speed: 0.0,
             alarm: None,
+            ended: Vec::new(),
         }
     }
 
@@ -112,7 +116,13 @@ impl Guard {
         };
 
         if let Some(alarm) = &mut self.alarm {
-            alarm.check(system, now, table, &mut outcome);
+            let gone = alarm.check(system, now, table, &mut outcome);
+            if !gone.is_empty() {
+                self.ended.extend(gone.into_iter().map(|name| (now, name)));
+                self.ended
+                    .retain(|(ended, _)| now.saturating_sub(*ended) < AN_HOUR);
+                outcome.notice = Some(tell_ended(&self.ended));
+            }
             if table.open < warn - warn / 10 {
                 outcome
                     .lines
@@ -193,6 +203,7 @@ impl Guard {
         let Some(alarm) = &mut self.alarm else {
             return;
         };
+        let ends = self.settings.end.of(table.limit).is_some();
         let grew = table.open >= alarm.reported + table.limit / 20;
         alarm.repeat = if new || grew {
             FIRST_REPEAT
@@ -241,11 +252,15 @@ impl Guard {
             );
             outcome.notice = Some(match most {
                 Some(most) if taken >= before.unseen_gain(processes, table.open) => {
-                    let name = name(system, most);
+                    let name = label(system, most);
                     notice(
                         &format!("{} {name}", percent(table.open, table.limit) / 20),
                         format!("{name} opened {} files", Number(taken)),
-                        used,
+                        if ends && is_virtual_machine(system.path(most.pid).as_deref()) {
+                            "If that goes on it is ended, with everything that runs in it.".into()
+                        } else {
+                            used
+                        },
                     )
                 }
                 _ => notice(
@@ -341,7 +356,7 @@ impl Guard {
                 && before.gain(most) >= least
                 && let Some(reason) = protection(most, &line, &self.settings.never, system)
             {
-                let name = name(system, most);
+                let name = label(system, most);
                 _ = write!(text, ". {} {name} took the most, and {reason}", most.pid);
             }
             outcome.lines.push(text);
@@ -381,24 +396,23 @@ impl Alarm {
             closing: Vec::new(),
             refused: HashSet::new(),
             nobody: false,
-            ended: HashMap::new(),
         }
     }
 
-    /// Notes which of the programs that got a signal are really gone.
+    /// Notes which of the programs that got a signal are really gone, and returns their names.
     fn check(
         &mut self,
         system: &mut impl System,
         now: Duration,
         table: Table,
         outcome: &mut Outcome,
-    ) {
+    ) -> Vec<String> {
         let (left, gone): (Vec<Asked>, Vec<Asked>) = std::mem::take(&mut self.asked)
             .into_iter()
             .partition(|asked| system.is_running(asked.target));
         self.asked = left;
         if gone.is_empty() {
-            return;
+            return Vec::new();
         }
         let mut names: Vec<String> = gone
             .iter()
@@ -413,32 +427,12 @@ impl Alarm {
             names.join(", "),
             Number(table.open)
         ));
-        let last = gone.last().map(|asked| asked.target);
-        for asked in gone {
-            self.closing.push((now, asked.last));
-            *self.ended.entry(asked.name).or_default() += 1;
-        }
-        let mut ended: Vec<(&String, &usize)> = self.ended.iter().collect();
-        ended.sort_by_key(|(name, times)| (std::cmp::Reverse(**times), *name));
-        if let Some((name, times)) = ended.first() {
-            let others = match ended.len() - 1 {
-                0 => String::new(),
-                more => format!(
-                    " and {}",
-                    many(length(more), "other program", "other programs")
-                ),
-            };
-            let times = match times {
-                1 => String::new(),
-                times => format!(" {times} times"),
-            };
-            let last = last.map_or(0, |target| target.version);
-            outcome.notice = Some(notice(
-                &format!("ended {last}"),
-                format!("Ended {name}{times}{others}"),
-                "Too many files were open.".into(),
-            ));
-        }
+        gone.into_iter()
+            .map(|asked| {
+                self.closing.push((now, asked.last));
+                asked.name
+            })
+            .collect()
     }
 
     /// Signals what was chosen, and returns how many files will close with it.
@@ -457,7 +451,7 @@ impl Alarm {
             let Some(target) = process.target() else {
                 continue;
             };
-            let (pid, name) = (process.pid, name(system, process));
+            let (pid, name) = (process.pid, label(system, process));
             let (own, all) = (system.own_files(pid), process.files.unwrap_or(0));
             match system.signal(target, signal) {
                 Ok(()) => {
@@ -583,6 +577,33 @@ fn pause(table: Table, next: Option<u64>, speed: f64) -> Duration {
     Duration::from_secs_f64(wait).clamp(SHORTEST_WAIT, LONGEST_WAIT)
 }
 
+/// Tells what was ended last, how often, and how many others were.
+fn tell_ended(ended: &[(Duration, String)]) -> Notice {
+    let name = ended.last().map_or("", |(_, name)| name);
+    let times = ended.iter().filter(|(_, other)| other == name).count();
+    let others: HashSet<&String> = ended
+        .iter()
+        .map(|(_, other)| other)
+        .filter(|other| *other != name)
+        .collect();
+    let mut title = format!("Ended {name}");
+    if times > 1 {
+        _ = write!(title, " {times} times");
+    }
+    if !others.is_empty() {
+        let others = many(length(others.len()), "other program", "other programs");
+        _ = write!(title, " and {others}");
+    }
+    notice(
+        &format!(
+            "{title} {}",
+            ended.last().map_or(0, |(when, _)| when.as_nanos())
+        ),
+        title,
+        "Too many files were open.".into(),
+    )
+}
+
 fn notice(key: &str, title: String, text: String) -> Notice {
     Notice {
         about: About::Table,
@@ -590,15 +611,6 @@ fn notice(key: &str, title: String, text: String) -> Notice {
         title,
         text,
     }
-}
-
-fn name(system: &mut impl System, process: &Process) -> String {
-    let path = system.path(process.pid);
-    let file = path.as_deref().and_then(|path| path.file_name());
-    clean(&file.map_or_else(
-        || process.command.clone().into(),
-        |file| file.to_string_lossy(),
-    ))
 }
 
 fn describe(
@@ -612,14 +624,24 @@ fn describe(
         "  {:>9}  {} {}",
         Number(process.files.unwrap_or(0)),
         process.pid,
-        name(system, process)
+        label(system, process)
     );
     let gain = calm.gain(process);
     if !calm.clock.is_empty() && gain > 0 {
         _ = write!(text, ", {} more than at {}", Number(gain), calm.clock);
     }
     if let Some(parent) = processes.iter().find(|other| other.pid == process.parent) {
-        _ = write!(text, ", started by {} {}", parent.pid, name(system, parent));
+        _ = write!(
+            text,
+            ", started by {} {}",
+            parent.pid,
+            label(system, parent)
+        );
+    }
+    if is_virtual_machine(system.path(process.pid).as_deref()) {
+        text.push_str(
+            "\n             ending it stops everything that runs in it, such as containers",
+        );
     }
     let kinds = [
         (details.kinds.files, "file", "files"),

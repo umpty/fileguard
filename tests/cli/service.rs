@@ -47,6 +47,7 @@ impl Home {
             agent: root.join("agents/agent.plist"),
             settings: root.join("own/settings"),
             log: root.join("logs/guard.log"),
+            application: root.join("own/fileguard.app"),
             copy: copy.then(|| root.join("own/fileguard")),
         };
         std::fs::create_dir(root.join("own")).unwrap();

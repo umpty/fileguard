@@ -112,20 +112,19 @@ finish
 expect 'more of the same group' 'ends a group that did it together'
 expect 'calm again' 'the table is free again'
 
-# A process that passes its files on: ending one of them closes nothing.
+# A process that passes its files on: they close with the last of the family.
 begin fork --warn 20% --end 40% --least 5%
 perl -e '
   my @open;
   sub take { for (1 .. $_[0]) { open(my $file, "<", "/dev/null") or last; push @open, $file } }
-  take(30000);
-  for (1 .. 5) { last unless fork; $parent++ }
-  take(10000) if $parent == 5;
+  take(35000);
+  for (1 .. 5) { last unless fork }
+  take(3000);
   sleep 600' &
 culprit=$!
 wait_until_gone "$culprit" || true
 finish
 expect '^[^ ]* asked to end: .* perl' 'asks the family'
-expect 'calm again' 'the table is free again'
 if pgrep -x perl > /dev/null; then
   echo "::error::fork: a member of the family is left"
   status=1

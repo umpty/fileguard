@@ -44,6 +44,8 @@ pub struct Order {
     pub problem: Option<Wrong>,
     /// The file that remembers which notifications were shown.
     pub shown: Option<PathBuf>,
+    /// The application that notifications come from.
+    pub application: Option<PathBuf>,
 }
 
 /// Watches until a signal asks to stop, and returns that signal.
@@ -93,7 +95,10 @@ impl Watcher {
     fn new(order: &Order, journal: Journal) -> Result<Self, Problem> {
         let notices = match &order.settings.notify {
             Way::Nowhere => None,
-            way => Some(Notices::start(way.clone(), order.shown.clone()).map_err(Problem::Start)?),
+            way => Some(
+                Notices::start(way.clone(), order.application.clone(), order.shown.clone())
+                    .map_err(Problem::Start)?,
+            ),
         };
         Ok(Self {
             journal,

@@ -36,8 +36,8 @@ fileguard
 14,511 of 491,520 files are open (2%)
 
     FILES     PID  PROGRAM
-    2,703   11257  com.apple.Virtualization.VirtualMachine
-      412    4123  node
+    5,754    8123  virtual machine of Docker
+      412    4123  node (Editor)
       ...
 
 347 processes of the system and of other users not counted, with at least 2,204 files: sudo shows them
@@ -67,9 +67,11 @@ When 40% of the table is used, the program that took the most files in the last 
 
 These are never ended:
 
-- processes of the system, and everything in `/System` and `/usr/libexec`, except virtual machines such as those of Docker
+- processes of the system, and everything in `/System` and `/usr/libexec`, except virtual machines
 - fileguard itself, and the shell and the terminal that it runs in
 - what you put on the list with `never`
+
+A virtual machine, such as the one of Docker, keeps the files of a shared directory open that were looked at inside. It can hold very many without a bug in any program, and ending it stops every container in it. The warning says so beforehand. `never = Docker` keeps it, and everything else of Docker, from being ended.
 
 ### As administrator
 
