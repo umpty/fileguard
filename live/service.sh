@@ -2,8 +2,8 @@
 # Turns the real service on and off, for this user and for the administrator.
 set -euo pipefail
 
-if [ "${GITHUB_ACTIONS:-}" != true ]; then
-  echo "service.sh changes what this Mac starts and runs on a worker of GitHub only" >&2
+if [ "${GITHUB_ACTIONS:-}" != true ] || [ "$(sysctl -n kern.hv_vmm_present)" != 1 ]; then
+  echo "service.sh changes what this Mac starts. It runs on a worker of GitHub, or with GITHUB_ACTIONS=true in a virtual Mac that is thrown away" >&2
   exit 1
 fi
 

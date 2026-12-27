@@ -14,10 +14,36 @@ pub fn is_virtual_machine(path: Option<&Path>) -> bool {
     })
 }
 
-/// The file name of the program, exactly as it is.
+/// Directories that say nothing about the program in them.
+const GENERAL: [&str; 9] = [
+    "app", "bin", "current", "dist", "libexec", "release", "releases", "version", "versions",
+];
+
+/// The name of the program. Usually that of its file, and for a file that is named after its
+/// version, such as `tool/versions/2.1.3`, that of the directory above it.
 pub fn name(command: &str, path: Option<&Path>) -> String {
-    let file = path.and_then(Path::file_name);
-    file.map_or_else(|| command.into(), |file| file.to_string_lossy().into())
+    let Some(path) = path else {
+        return command.into();
+    };
+    let mut parts = path.iter().rev().map(|part| part.to_string_lossy());
+    let Some(file) = parts.next().filter(|file| file != "/") else {
+        return command.into();
+    };
+    if !is_version(&file) {
+        return file.into();
+    }
+    parts
+        .find(|part| !is_version(part) && !GENERAL.contains(&&**part) && part != "/")
+        .unwrap_or(file)
+        .into()
+}
+
+fn is_version(name: &str) -> bool {
+    let numbers = name.strip_prefix('v').unwrap_or(name);
+    numbers.starts_with(|first: char| first.is_ascii_digit())
+        && numbers
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || b".-_+".contains(&byte))
 }
 
 /// The application that a process works for, such as Docker. The owner of a virtual machine can be
@@ -62,6 +88,22 @@ mod tests {
     use crate::fake::{Fake, process};
 
     const MACHINE: &str = "/System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine";
+
+    #[test]
+    fn a_version_is_not_a_name() {
+        for (path, shown) in [
+            ("/opt/share/tool/versions/2.1.3", "tool"),
+            ("/opt/tool/v20/bin/18", "tool"),
+            ("/opt/tool/7", "tool"),
+            ("/1/2", "2"),
+            ("/opt/bin/7zz", "7zz"),
+            ("/opt/tool/versions/2.1.3/bin/other", "other"),
+            ("/", "command"),
+        ] {
+            assert_eq!(name("command", Some(Path::new(path))), shown, "{path}");
+        }
+        assert_eq!(name("command", None), "command");
+    }
 
     #[test]
     fn a_helper_is_named_with_its_application() {

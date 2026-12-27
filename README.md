@@ -106,7 +106,7 @@ The files of fileguard are in the XDG directories instead when `XDG_CONFIG_HOME`
 make check
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). The tests with a table that is really full are in `live/` and run on the workers of GitHub only.
+See [CONTRIBUTING.md](CONTRIBUTING.md). The tests with a table that is really full are in `live/` and only run in a virtual Mac.
 
 ## License
 

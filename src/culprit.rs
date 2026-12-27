@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Component, Path};
 
-use crate::program::{application, is_virtual_machine};
+use crate::program::{application, is_virtual_machine, name};
 use crate::system::{Process, System, Target};
 
 const FIRST_USER: u32 = 500;
@@ -102,6 +102,7 @@ pub fn is_meant(entry: &str, command: &str, path: Option<&Path>) -> bool {
     }
     let entry = entry.strip_suffix(".app").unwrap_or(&entry);
     command.to_lowercase() == entry
+        || name(command, path).to_lowercase() == entry
         || path.is_some_and(|path| {
             path.file_name()
                 .is_some_and(|name| name.to_string_lossy().to_lowercase() == entry)
@@ -377,6 +378,9 @@ mod tests {
             ("docker", "com.docker.back", Some(app), true),
             ("Docker.app", "com.docker.back", Some(app), true),
             ("com.docker.backend", "com.docker.back", Some(app), true),
+            ("tool", "2.1.3", Some("/opt/tool/versions/2.1.3"), true),
+            ("2.1.3", "2.1.3", Some("/opt/tool/versions/2.1.3"), true),
+            ("versions", "2.1.3", Some("/opt/tool/versions/2.1.3"), false),
             ("/Applications/Docker.app/", "x", Some(app), true),
             ("/Applications/Dock", "x", Some(app), false),
             ("/applications", "x", Some(app), true),

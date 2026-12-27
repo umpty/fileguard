@@ -2,8 +2,8 @@
 # Shows real notifications, answers the question of macOS and takes pictures of the screen.
 set -euo pipefail
 
-if [ "${GITHUB_ACTIONS:-}" != true ]; then
-  echo "notice.sh shows notifications and runs on a worker of GitHub only" >&2
+if [ "${GITHUB_ACTIONS:-}" != true ] || [ "$(sysctl -n kern.hv_vmm_present)" != 1 ]; then
+  echo "notice.sh shows notifications. It runs on a worker of GitHub, or with GITHUB_ACTIONS=true in a virtual Mac that is thrown away" >&2
   exit 1
 fi
 
