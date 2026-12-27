@@ -50,7 +50,7 @@ wait_until_gone() {
 }
 
 finish() {
-  rest 2
+  rest "${1:-2}"
   sudo pkill -TERM -x fileguard || true
   pkill -9 -x runaway || true
   pkill -9 -x perl || true
@@ -80,11 +80,26 @@ expect_not() {
 AS=(env)
 
 # The table is full before the guard may act: only the last percent is the limit.
-begin full --warn 85% --end 99% --least 5%
+cp "$work/runaway" "$work/steady"
+cp "$work/runaway" "$work/kept"
+RUNAWAY="12000" "$work/steady" > /dev/null 2>&1 &
+steady=$!
+rest 1
+begin full --warn 85% --end 99% --least 5% --never kept
+RUNAWAY="8000" "$work/kept" > /dev/null 2>&1 &
+kept=$!
+rest 1
 RUNAWAY="60000 0 4" bash -c 'exec "$0"' "$work/runaway" > "$work/full.out" 2>&1 &
 culprit=$!
 wait_until_gone "$culprit" || true
-finish
+finish 14
+if kill -0 "$steady" && kill -0 "$kept"; then
+  echo "ok   full: spares the one that was large before and the one on the list"
+else
+  echo "::error::full: ended a program that it promised to spare"
+  status=1
+fi
+kill -9 "$steady" "$kept"
 expect 'asked to end: .*runaway' 'ends the culprit in a full table'
 expect 'gone: .*runaway' 'sees that it is gone'
 expect 'calm again' 'the table is free again'
