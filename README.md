@@ -33,7 +33,7 @@ fileguard
 ```
 
 ```
-14,511 of 491,520 files are open (2%)
+14,511 of 491,520 files are open (3%)
 
     FILES     PID  PROGRAM
     5,754    8123  virtual machine of Docker

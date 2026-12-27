@@ -54,10 +54,10 @@ point move 836 80
 point move 840 84
 sleep 1
 picture 3-pointer
-point click 960 84
+point click 957 95
 sleep 1
 picture 3-menu
-point click 960 112
+osascript -e 'tell application "System Events" to key code 125' -e 'delay 0.3' -e 'tell application "System Events" to key code 36' || true
 sleep 3
 picture 3-answered
 echo "after the answer: $(show)"

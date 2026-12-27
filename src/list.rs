@@ -138,7 +138,7 @@ mod tests {
     fn lists_the_most_first_and_names_what_is_missing() {
         assert_eq!(
             listing(Some(2)).text(),
-            "4,514 of 100,000 files are open (4%)
+            "4,514 of 100,000 files are open (5%)
 
     FILES     PID  PROGRAM
     4,000      12  no\\u{1b}de

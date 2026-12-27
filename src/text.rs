@@ -56,9 +56,12 @@ pub fn length(count: usize) -> u64 {
     u64::try_from(count).unwrap_or(u64::MAX)
 }
 
-/// A share of the table as a whole percentage, rounded down.
+/// A share of the table as the nearest whole percentage.
 pub fn percent(part: u64, whole: u64) -> u64 {
-    part.saturating_mul(100).checked_div(whole).unwrap_or(0)
+    part.saturating_mul(100)
+        .saturating_add(whole / 2)
+        .checked_div(whole)
+        .unwrap_or(0)
 }
 
 /// A count with its word, `1 process` or `2 processes`.
@@ -136,6 +139,7 @@ mod tests {
         assert_eq!(format!("{:>8}|", Number(1000)), "   1,000|");
         assert_eq!(percent(1, 0), 0);
         assert_eq!(percent(98_304, 491_520), 20);
+        assert_eq!(percent(104_857, 524_288), 20);
         assert_eq!(many(1, "process", "processes"), "1 process");
         assert_eq!(many(1200, "process", "processes"), "1,200 processes");
     }
