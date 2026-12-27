@@ -184,19 +184,19 @@ impl Place {
     /// Turns the guard off. Settings and log stay. Tells whether it was on.
     pub fn turn_off(&self) -> Result<bool, Problem> {
         let was = self.agent.exists() | self.stop()?;
-        app::remove(&self.application).map_err(|cause| Problem::File {
+        let problem = |path: &Path, cause| Problem::File {
             what: "remove",
-            path: self.application.clone(),
+            path: path.to_path_buf(),
             cause,
-        })?;
+        };
         match fs::remove_file(&self.agent) {
-            Err(cause) if cause.kind() != io::ErrorKind::NotFound => Err(Problem::File {
-                what: "remove",
-                path: self.agent.clone(),
-                cause,
-            }),
-            _ => Ok(was),
+            Err(cause) if cause.kind() != io::ErrorKind::NotFound => {
+                return Err(problem(&self.agent, cause));
+            }
+            _ => {}
         }
+        app::remove(&self.application).map_err(|cause| problem(&self.application, cause))?;
+        Ok(was)
     }
 
     /// Stops the service and waits until it is gone. Tells whether it was there.

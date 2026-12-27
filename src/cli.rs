@@ -373,11 +373,15 @@ fn turn_on(arguments: &SwitchArguments) -> Result<u8, Failure> {
         );
     }
     let program = std::path::absolute(std::env::current_exe()?)?;
-    app::make(&place.application, &program)
-        .map_err(|error| format!("cannot make the application for notifications: {error}"))?;
+    if let Err(error) = app::make(&place.application, &program) {
+        writeln!(
+            io::stderr(),
+            "{NAME}: notifications come from another program: {error}"
+        )?;
+    }
     let pid = place.turn_on(&program)?;
     let settings_now = Read::file(&place.settings).settings;
-    if settings_now.notify == Way::Screen {
+    if settings_now.notify == Way::Screen && app::is_ready(&place.application) {
         let table = read_table()?;
         let from = Number(settings_now.warn.of(table.limit));
         let text = format!("It warns from {from} open files.");
