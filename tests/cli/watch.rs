@@ -38,7 +38,7 @@ fn warns_and_ends_nothing() {
     let _alone = alone();
     let place = place("");
     let (warn, _) = limits();
-    let mut watch = Watch::start(&place.settings, &["--warn", &warn]);
+    let mut watch = Watch::start(&place.settings, &["--warn", &warn, "--least", "300"]);
     watch.wait_for("end programs at off");
     let mut culprit = runaway("greedy", "", "5500");
     watch.wait_for("files are open (");
@@ -49,7 +49,7 @@ fn warns_and_ends_nothing() {
     std::thread::sleep(std::time::Duration::from_secs(1));
     assert!(!culprit.is_gone());
     wait_for("a notification", || {
-        shown(&place.settings).contains("Many files are open / ")
+        shown(&place.settings).contains(" opened ")
     });
     drop(culprit);
     watch.wait_for("calm again");
