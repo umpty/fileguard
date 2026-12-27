@@ -51,7 +51,9 @@ fileguard status
 fileguard off
 ```
 
-It then warns with a notification when a fifth of the table is used, and writes to `~/Library/Logs/fileguard/guard.log` who holds the files, since when, which program started it and in which directory it runs. It ends nothing until you ask for that.
+macOS asks once whether fileguard may show notifications. It then warns when a fifth of the table is used, and writes to `~/Library/Logs/fileguard/guard.log` who holds the files, since when, which program started it and in which directory it runs. It ends nothing until you ask for that. `fileguard status` names what is wrong, such as settings that are not understood or notifications that macOS does not show.
+
+The guard itself uses about 2 MB of memory and 0.02% of a processor core.
 
 `fileguard watch` guards in the terminal instead. `fileguard help <command>` describes every option, the JSON output and the exit codes. `fileguard completions <shell>` prints a completion script and `fileguard man` the manual page.
 

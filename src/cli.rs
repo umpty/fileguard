@@ -16,7 +16,7 @@ use crate::culprit::is_listed;
 use crate::journal::{Journal, Log};
 use crate::kernel::{self, Mac, effective_user};
 use crate::list::list;
-use crate::notice::{FORBIDDEN, Way, introduce};
+use crate::notice::{FORBIDDEN, UNDECIDED, Way, introduce, objection};
 use crate::service::{Place, has_administrator};
 use crate::settings::{End, Limit, Problem as Wrong, Read, Settings, Warn};
 use crate::system::{System, Table};
@@ -126,8 +126,13 @@ enum Action {
     Notice {
         #[arg(long, default_value_t = 10)]
         wait: u64,
-        title: String,
-        text: String,
+        /// Only tell whether it would be shown
+        #[arg(long, conflicts_with_all = ["title", "text"])]
+        check: bool,
+        #[arg(required_unless_present = "check")]
+        title: Option<String>,
+        #[arg(required_unless_present = "check")]
+        text: Option<String>,
     },
 }
 
@@ -245,14 +250,21 @@ fn run(arguments: Arguments) -> Result<u8, Failure> {
             clap_mangen::Man::new(Arguments::command()).render(&mut page)?;
             print(&page)
         }
-        Action::Notice { wait, title, text } => Ok(
-            match banner::show(&title, &text, Duration::from_secs(wait))? {
+        Action::Notice {
+            wait, title, text, ..
+        } => {
+            let patience = Duration::from_secs(wait);
+            let shown = match (title, text) {
+                (Some(title), Some(text)) => banner::show(&title, &text, patience)?,
+                _ => banner::is_allowed(patience)?,
+            };
+            Ok(match shown {
                 Shown::Yes => 0,
                 Shown::Failed => 1,
-                Shown::Undecided => 3,
+                Shown::Undecided => UNDECIDED,
                 Shown::Forbidden => FORBIDDEN,
-            },
-        ),
+            })
+        }
     }
 }
 
@@ -373,7 +385,12 @@ fn turn_on(arguments: &SwitchArguments) -> Result<u8, Failure> {
             writeln!(io::stderr(), "{NAME}: no notification now: {error}")?;
         }
     }
-    print(format!("on, as process {pid}\nsettings {settings}\nlog      {log}\n").as_bytes())
+    let asks = if settings_now.notify == Way::Screen {
+        "macOS asks once whether fileguard may show notifications\n"
+    } else {
+        ""
+    };
+    print(format!("on, as process {pid}\nsettings {settings}\nlog      {log}\n{asks}").as_bytes())
 }
 
 fn turn_off(arguments: &SwitchArguments) -> Result<u8, Failure> {
@@ -421,6 +438,12 @@ fn show_status(json: bool) -> Result<u8, Failure> {
         }
         None => read.settings,
     };
+    if settings.notify == Way::Screen
+        && pid.is_some()
+        && let Some(objection) = objection(&place.application)
+    {
+        problems.push(objection.into());
+    }
     let status = Status {
         running: pid.is_some(),
         pid,

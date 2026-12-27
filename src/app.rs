@@ -11,7 +11,7 @@ pub const IDENTIFIER: &str = "io.github.umpty.fileguard";
 
 /// Goes up when the application has to be made again. It is not the version of the program,
 /// because a new application can make macOS ask for permission again.
-const EDITION: u32 = 1;
+const EDITION: u32 = 2;
 
 const MARK: &[u8] = include_bytes!("../assets/fileguard.icns");
 const REGISTER: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";

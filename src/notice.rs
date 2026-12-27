@@ -13,6 +13,8 @@ use crate::app;
 
 /// The exit code of `fileguard notice` when the user turned notifications off.
 pub const FORBIDDEN: u8 = 4;
+/// The exit code of `fileguard notice` when the user has not answered yet.
+pub const UNDECIDED: u8 = 3;
 
 const LONGEST: Duration = Duration::from_secs(15);
 const APART: Duration = Duration::from_secs(10);
@@ -268,6 +270,20 @@ pub fn introduce(application: &Path, title: &str, text: &str) -> io::Result<()> 
         .process_group(0)
         .spawn()
         .map(|_| ())
+}
+
+/// Tells why macOS does not show the notifications of fileguard, or nothing when it does or when
+/// that cannot be told.
+pub fn objection(application: &Path) -> Option<&'static str> {
+    if cfg!(debug_assertions) || !app::is_ready(application) {
+        return None;
+    }
+    let me = crate::kernel::effective_user();
+    let mut ask = as_screen_user(&app::program(application), me, screen_user()).ok()?;
+    let status = run(ask.args(["notice", "--check"]), LONGEST).ok()?;
+    (status.code() == Some(FORBIDDEN.into()) || status.code() == Some(UNDECIDED.into())).then_some(
+        "macOS does not show notifications of fileguard: allow them in System Settings, Notifications",
+    )
 }
 
 /// Starts a program as the user at the screen, also when the administrator asks.

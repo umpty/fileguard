@@ -60,9 +60,11 @@ Homebrew or the umpty installer, and the same command again. A running guard not
 | Budget | Target | Measured by |
 |---|---|---|
 | Processor time while nothing happens | under 0.1% of one core | `live/measure.sh` |
-| Memory while nothing happens | under 5 MB | `live/measure.sh` |
+| Memory, also after a long time | under 5 MB | `live/measure.sh` |
 | From crossing the limit to the culprit being gone, in a full table | under 0.5 s | `live/measure.sh` |
 | Start, `--version` | under 50 ms | `live/measure.sh` |
+
+Measured on a busy Apple M4 Max with macOS 27.2: 0.33 s of processor time in 31 minutes, which is 0.02% of a core, 2 MB of memory and 4 open files, all of it flat, also for a guard that was above its first limit for the whole time. In a full table on a worker of GitHub with macOS 26: from the last look before the limit to the culprit being gone 0.08 to 0.1 s.
 
 ## Entry points
 
@@ -84,7 +86,7 @@ Out of scope: a program that fills the table on purpose and hides from the guard
 - **How long it waits after asking.** Half of the time that is left at the present speed, and at most ten seconds.
 - **Files that are shared.** Processes that were forked can hold the same file, and it closes with the last of them. A sample of 64 files tells how many would really close, and the guard goes on until that is enough.
 - **Virtual machines.** The process of a virtual machine is in `/System`, but it is a program of the user, and one of the likely culprits. It is ended like any other, which is like pulling its plug.
-- **Notifications** come from a small application that `fileguard on` makes on the Mac itself, from a copy of the program and the mark, with a signature that has no name. macOS shows the name and the mark of an application only, and nothing here needs a certificate for that. Without that application, or as long as macOS waits for the answer whether fileguard may show anything, they come from Script Editor.
+- **Notifications** come from a small application that `fileguard on` makes on the Mac itself, from a copy of the program and the mark, with a signature that has no name. macOS shows the name and the mark of an application only, and nothing here needs a certificate for that. Without that application they come from Script Editor. While macOS waits for the answer whether fileguard may show anything it reports the same as after a refusal, so nothing is shown then, and `fileguard status` and the log say so.
 - **The log** is cut in place, because a second file cannot be opened in an emergency.
 - **`warn = auto`.** A small Mac can have 30,720 files open, and an ordinary day takes a third of that. A flat 20% would warn there all the time.
 

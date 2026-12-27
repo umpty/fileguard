@@ -39,6 +39,13 @@ check() {
   echo "ok   on and off"
 }
 
+# Workers show no notifications, and status names that as a problem.
+own="Library/Application Support/fileguard"
+mkdir -p "$HOME/$own"
+echo 'notify = off' > "$HOME/$own/settings"
+sudo mkdir -p "/$own"
+echo 'notify = off' | sudo tee "/$own/settings" > /dev/null
+
 check "$guard"
 test ! -e "$HOME/Library/LaunchAgents/$label.plist"
 grep -q 'watches as process' "$HOME/Library/Logs/fileguard/guard.log"
@@ -56,7 +63,7 @@ first=$(process "$guard")
 cp "$work/1/fileguard" "$work/2/fileguard"
 ln -sfn 2/fileguard "$guard"
 rm -r "$work/1"
-echo 'warn = 11,111' > "$HOME/Library/Application Support/fileguard/settings"
+printf 'notify = off\nwarn = 11,111\n' > "$HOME/$own/settings"
 for _ in {1..150}; do
   if grep -q 'warn at 11,111' "$HOME/Library/Logs/fileguard/guard.log"; then break; fi
   sleep 0.2

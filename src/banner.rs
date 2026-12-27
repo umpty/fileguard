@@ -20,6 +20,7 @@ const NOTIFICATIONS: &CStr =
     c"/System/Library/Frameworks/UserNotifications.framework/UserNotifications";
 const ALERTS: u64 = 4;
 const WAITING: i32 = -1;
+const UNDECIDED: i32 = 0;
 const DENIED: i32 = 1;
 const GLOBAL_WITH_SIGNATURE: c_int = 1 << 28 | 1 << 30;
 
@@ -183,49 +184,74 @@ impl Runtime {
     }
 }
 
-/// Shows a notification, after asking the user for permission the first time.
-pub fn show(title: &str, text: &str, patience: Duration) -> io::Result<Shown> {
-    let runtime = Runtime::load()?;
-    if !runtime.is_application()? {
-        return Err(io::Error::other(
-            "this only works inside the application that fileguard on makes",
-        ));
-    }
-    let on_allowed = Description {
+fn block(runtime: &Runtime, call: *const c_void, signature: &'static CStr) -> *const c_void {
+    let description = Box::leak(Box::new(Description {
         reserved: 0,
         size: size_of::<Block>(),
-        signature: c"v20@?0B8@\"NSError\"12".as_ptr(),
-    };
-    let on_added = Description {
-        signature: c"v16@?0@\"NSError\"8".as_ptr(),
-        ..on_allowed
-    };
-    let block = |call: *const c_void, description: &Description| Block {
+        signature: signature.as_ptr(),
+    }));
+    let block = Box::leak(Box::new(Block {
         class: runtime.global_block,
         flags: GLOBAL_WITH_SIGNATURE,
         reserved: 0,
         call,
         description,
-    };
-    let on_told = Description {
-        signature: c"v16@?0@\"UNNotificationSettings\"8".as_ptr(),
-        ..on_allowed
-    };
-    let told = Box::leak(Box::new(block(
+    }));
+    std::ptr::from_ref(block).cast()
+}
+
+/// The center that keeps the notifications of this application. Asking for it from anywhere else
+/// ends the process, so that is refused first.
+fn center(runtime: &Runtime) -> io::Result<Object> {
+    if !runtime.is_application()? {
+        return Err(io::Error::other(
+            "this only works inside the application that fileguard on makes",
+        ));
+    }
+    let class = runtime.class(c"UNUserNotificationCenter")?;
+    // SAFETY: currentNotificationCenter takes nothing and returns an object.
+    Ok(unsafe { runtime.send(class, c"currentNotificationCenter", []) })
+}
+
+fn is_allowed_by(runtime: &Runtime, center: Object, patience: Duration) -> Shown {
+    let told = block(
+        runtime,
         told as *const c_void,
-        Box::leak(Box::new(on_told)),
-    )));
-    let (allowed, added) = (
-        Box::leak(Box::new(block(
-            allowed as *const c_void,
-            Box::leak(Box::new(on_allowed)),
-        ))),
-        Box::leak(Box::new(block(
-            added as *const c_void,
-            Box::leak(Box::new(on_added)),
-        ))),
+        c"v16@?0@\"UNNotificationSettings\"8",
     );
-    let center = runtime.class(c"UNUserNotificationCenter")?;
+    // SAFETY: the method takes a block that gets the settings. The block is never freed.
+    unsafe {
+        runtime.send(
+            center,
+            c"getNotificationSettingsWithCompletionHandler:",
+            [told],
+        );
+    }
+    match wait(&STATUS, patience) {
+        WAITING => Shown::Failed,
+        UNDECIDED => Shown::Undecided,
+        DENIED => Shown::Forbidden,
+        _ => Shown::Yes,
+    }
+}
+
+/// Tells whether macOS would show a notification of fileguard, without asking the user.
+pub fn is_allowed(patience: Duration) -> io::Result<Shown> {
+    let runtime = Runtime::load()?;
+    let center = center(&runtime)?;
+    Ok(is_allowed_by(&runtime, center, patience))
+}
+
+/// Shows a notification, after asking the user for permission the first time.
+pub fn show(title: &str, text: &str, patience: Duration) -> io::Result<Shown> {
+    let runtime = Runtime::load()?;
+    let center = center(&runtime)?;
+    let allowed = block(
+        &runtime,
+        allowed as *const c_void,
+        c"v20@?0B8@\"NSError\"12",
+    );
+    let added = block(&runtime, added as *const c_void, c"v16@?0@\"NSError\"8");
     let content = runtime.class(c"UNMutableNotificationContent")?;
     let request = runtime.class(c"UNNotificationRequest")?;
     let (title, text, name) = (
@@ -236,25 +262,19 @@ pub fn show(title: &str, text: &str, patience: Duration) -> io::Result<Shown> {
     // SAFETY: these are methods of UserNotifications with these arguments. The blocks are never
     // freed, so they can be called at any time.
     unsafe {
-        let center = runtime.send(center, c"currentNotificationCenter", []);
         runtime.send(
             center,
             c"requestAuthorizationWithOptions:completionHandler:",
             [
                 std::ptr::without_provenance(usize::try_from(ALERTS).unwrap_or(0)),
-                std::ptr::from_ref(allowed).cast(),
+                allowed,
             ],
         );
         match wait(&ALLOWED, patience) {
             WAITING => return Ok(Shown::Undecided),
             0 => {
-                runtime.send(
-                    center,
-                    c"getNotificationSettingsWithCompletionHandler:",
-                    [std::ptr::from_ref(told).cast()],
-                );
-                return Ok(match wait(&STATUS, patience) {
-                    DENIED => Shown::Forbidden,
+                return Ok(match is_allowed_by(&runtime, center, patience) {
+                    Shown::Forbidden => Shown::Forbidden,
                     _ => Shown::Failed,
                 });
             }
@@ -271,7 +291,7 @@ pub fn show(title: &str, text: &str, patience: Duration) -> io::Result<Shown> {
         runtime.send(
             center,
             c"addNotificationRequest:withCompletionHandler:",
-            [request.cast_const(), std::ptr::from_ref(added).cast()],
+            [request.cast_const(), added],
         );
     }
     Ok(match wait(&ADDED, patience) {

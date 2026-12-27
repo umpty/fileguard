@@ -35,27 +35,34 @@ sleep 5
 picture 1-question
 echo "without an answer: $(show)"
 picture 2-undecided
-osascript <<'SCRIPT' || true
-tell application "System Events" to tell process "NotificationCenter"
-  set said to ""
-  repeat with thing in (entire contents of window 1)
-    try
-      repeat with one in (actions of thing)
-        set said to said & (description of one) & ", "
-        if description of one is "Allow" then
-          perform one
-          return "allowed"
-        end if
-      end repeat
-    end try
-  end repeat
-  return "not found among " & said
-end tell
+"$guard" status || true
+# The buttons of a notification only appear below the pointer: Options, and in its menu Allow.
+point() {
+  osascript -l JavaScript - "$@" <<'SCRIPT' || true
+ObjC.import('CoreGraphics')
+function run(words) {
+  const at = { x: Number(words[1]), y: Number(words[2]) }
+  const kinds = words[0] === 'move' ? [5] : [5, 1, 2]
+  for (const kind of kinds) {
+    $.CGEventPost(0, $.CGEventCreateMouseEvent(null, kind, at, 0))
+    delay(0.2)
+  }
+}
 SCRIPT
+}
+point move 836 80
+point move 840 84
+sleep 1
+picture 3-pointer
+point click 960 84
+sleep 1
+picture 3-menu
+point click 960 112
 sleep 3
 picture 3-answered
 echo "after the answer: $(show)"
 sleep 1
 picture 4-shown
+"$guard" status || true
 log show --last 2m --predicate 'process == "usernoted"' --style compact | grep fileguard | cut -c1-260 | tail -30 || true
 "$guard" off
