@@ -1,0 +1,1 @@
+UNCOVERED := src/banner\.rs$$

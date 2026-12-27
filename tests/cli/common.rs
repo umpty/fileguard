@@ -1,0 +1,143 @@
+use std::fs::Permissions;
+use std::io::{BufRead, BufReader};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+pub(crate) const PROGRAM: &str = env!("CARGO_BIN_EXE_fileguard");
+const PATIENCE: Duration = Duration::from_secs(120);
+
+pub(crate) fn fileguard(arguments: &[&str]) -> Output {
+    Command::new(PROGRAM).args(arguments).output().unwrap()
+}
+
+pub(crate) fn text(bytes: &[u8]) -> String {
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+pub(crate) fn open_now() -> u64 {
+    let output = fileguard(&["list", "--json", "--top", "0"]);
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    json["open"].as_u64().unwrap()
+}
+
+pub(crate) fn wait_for(what: &str, mut condition: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !condition() {
+        assert!(start.elapsed() < PATIENCE, "never happened: {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A process that is stopped when the test ends.
+pub(crate) struct Running(Child, Option<PathBuf>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        _ = self.0.kill();
+        _ = self.0.wait();
+        if let Some(program) = &self.1 {
+            _ = std::fs::remove_file(program);
+        }
+    }
+}
+
+impl Running {
+    pub(crate) fn pid(&self) -> u32 {
+        self.0.id()
+    }
+
+    pub(crate) fn is_gone(&mut self) -> bool {
+        self.0.try_wait().unwrap().is_some()
+    }
+
+    pub(crate) fn stop(&mut self) -> Option<i32> {
+        let pid = self.pid().to_string();
+        assert!(
+            Command::new("/bin/kill")
+                .arg(pid)
+                .status()
+                .unwrap()
+                .success()
+        );
+        self.0.wait().unwrap().code()
+    }
+}
+
+/// A guard with low limits, whose output is read line by line.
+pub(crate) struct Watch {
+    pub(crate) process: Running,
+    lines: Receiver<String>,
+    pub(crate) said: String,
+}
+
+impl Watch {
+    /// Notifications go to a stand-in next to the settings, never to the screen.
+    pub(crate) fn start(settings: &Path, arguments: &[&str]) -> Self {
+        let stand_in = settings.with_file_name("stand-in");
+        let script = "#!/bin/sh\necho \"$1 / $2\" >> \"$0.said\"\n";
+        std::fs::write(&stand_in, script).unwrap();
+        std::fs::set_permissions(&stand_in, Permissions::from_mode(0o755)).unwrap();
+        let mut child = Command::new(PROGRAM)
+            .args(["watch", "--notify"])
+            .arg(&stand_in)
+            .arg("--settings")
+            .arg(settings)
+            .args(arguments)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let output = BufReader::new(child.stdout.take().unwrap());
+        let (sender, lines) = channel();
+        std::thread::spawn(move || {
+            for line in output.lines().map_while(Result::ok) {
+                _ = sender.send(line);
+            }
+        });
+        Self {
+            process: Running(child, None),
+            lines,
+            said: String::new(),
+        }
+    }
+
+    pub(crate) fn wait_for(&mut self, part: &str) {
+        let start = Instant::now();
+        while !self.said.contains(part) {
+            assert!(start.elapsed() < PATIENCE, "no {part:?} in:\n{}", self.said);
+            if let Ok(line) = self.lines.recv_timeout(Duration::from_millis(100)) {
+                self.said.push_str(&line);
+                self.said.push('\n');
+            }
+        }
+    }
+}
+
+/// What the stand-in was asked to show.
+pub(crate) fn shown(settings: &Path) -> String {
+    std::fs::read_to_string(settings.with_file_name("stand-in.said")).unwrap_or_default()
+}
+
+/// Starts a program of this name that opens files and holds them, in a process group of its own.
+/// `before` is shell code that runs first, such as `trap '' TERM`, and `files` is for `RUNAWAY`.
+pub(crate) fn runaway(name: &str, before: &str, files: &str) -> Running {
+    let original = std::env::current_exe().unwrap();
+    let own = original.with_file_name(format!("{name}-{}", std::process::id()));
+    std::fs::copy(&original, &own).unwrap();
+    let child = Command::new("/bin/sh")
+        .args([
+            "-c",
+            &format!("ulimit -n 8000; {before}\nexec \"$0\" \"$@\""),
+        ])
+        .arg(&own)
+        .args(["--exact", "open_files", "--ignored"])
+        .env("RUNAWAY", files)
+        .stdout(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    Running(child, Some(own))
+}

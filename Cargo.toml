@@ -8,6 +8,17 @@ license = "MIT"
 repository = "https://github.com/umpty/fileguard"
 
 [dependencies]
+clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions", "wrap_help"] }
+clap_complete = "4.6.12"
+clap_mangen = "0.3.4"
+libc = "0.2.192"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+thiserror = "2.0.21"
+
+[dev-dependencies]
+proptest = "1.12.0"
+tempfile = "3.27.0"
 
 [lints.rust]
 unsafe_code = "deny"
