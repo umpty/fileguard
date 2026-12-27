@@ -9,17 +9,20 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::guard::{Guard, Outcome};
-use crate::journal::{self, Journal};
+use crate::journal::{self, Journal, replace};
 use crate::kernel::{Mac, catch_stop, offset, stop_signal};
-use crate::notice::{About, Notice, Notices, Way};
-use crate::settings::{Problem as Wrong, Read, Settings};
+use crate::notice::{About, Notice, Notices};
+use crate::settings::{Limits, Loaded, Options, Problem as Wrong, Settings};
 use crate::system::{System, Table};
-use crate::text::{Number, clean, stamp};
+use crate::text::{Number, clean, length, many, stamp};
 
-const HOUSEKEEPING: Duration = Duration::from_secs(10);
+const HOUSEKEEPING: Duration = Duration::from_secs(2);
+/// Files that have to be free before the guard opens one of its own.
+const SPARE: u64 = 500;
 
 #[derive(Debug, Error)]
 pub enum Problem {
@@ -35,17 +38,40 @@ pub enum Problem {
 
 /// What to watch with.
 pub struct Order {
-    pub settings: Settings,
-    /// The file the settings came from. The guard starts again when it changes.
+    pub loaded: Loaded,
+    /// The file the settings came from. It is read again when it changes.
     pub source: PathBuf,
-    /// What was left out of the settings, for the log.
-    pub unknown: Vec<String>,
-    /// Why the settings are not used at all.
-    pub problem: Option<Wrong>,
-    /// The file that remembers which notifications were shown.
-    pub shown: Option<PathBuf>,
+    /// What was given as options, and wins over the file.
+    pub options: Options,
+    pub home: Option<PathBuf>,
+    /// The log, when it is written to a file. What the guard uses and has shown is kept next to it.
+    pub log: Option<PathBuf>,
     /// The application that notifications come from.
     pub application: Option<PathBuf>,
+}
+
+/// What a running guard uses, for `fileguard status`.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Using {
+    pub pid: i32,
+    pub warn: u64,
+    pub end: Option<u64>,
+    pub least: u64,
+    pub never: Vec<String>,
+}
+
+impl Using {
+    fn place(log: &Path) -> PathBuf {
+        log.with_file_name("using")
+    }
+
+    /// Reads what the guard with this log uses, when it is still that process.
+    pub fn read(log: &Path, pid: i32) -> Option<Self> {
+        let text = std::fs::read(Self::place(log)).ok()?;
+        serde_json::from_slice(&text)
+            .ok()
+            .filter(|using: &Self| using.pid == pid)
+    }
 }
 
 /// Watches until a signal asks to stop, and returns that signal.
@@ -54,8 +80,7 @@ pub fn watch(order: Order, journal: Journal) -> Result<u8, Problem> {
     let mut mac = Mac::new().map_err(Problem::Start)?;
     let table = mac.table().map_err(Problem::Table)?;
     let mut watcher = Watcher::new(&order, journal)?;
-    watcher.greet(&order, table)?;
-    let mut guard = Guard::new(order.settings, std::process::id().cast_signed());
+    let mut guard = watcher.greet(order.loaded, table)?;
     let start = Instant::now();
     loop {
         if let Some(signal) = stop_signal() {
@@ -66,7 +91,7 @@ pub fn watch(order: Order, journal: Journal) -> Result<u8, Problem> {
         match guard.look(&mut mac, start.elapsed(), &clock[11..16]) {
             Ok(outcome) => {
                 let wait = outcome.wait;
-                watcher.take(outcome, start.elapsed())?;
+                watcher.take(outcome, start.elapsed(), &mut guard)?;
                 std::thread::sleep(wait);
             }
             Err(error) => {
@@ -82,10 +107,13 @@ struct Watcher {
     journal: Journal,
     lost: usize,
     clock: Clock,
-    notices: Option<Notices>,
+    notices: Notices,
     pending: Option<Notice>,
     own: Own,
-    source: String,
+    source: PathBuf,
+    options: Options,
+    home: Option<PathBuf>,
+    log: Option<PathBuf>,
     kept: Duration,
     calm: bool,
     unreadable: bool,
@@ -93,79 +121,103 @@ struct Watcher {
 
 impl Watcher {
     fn new(order: &Order, journal: Journal) -> Result<Self, Problem> {
-        let notices = match &order.settings.notify {
-            Way::Nowhere => None,
-            way => Some(
-                Notices::start(way.clone(), order.application.clone(), order.shown.clone())
-                    .map_err(Problem::Start)?,
-            ),
-        };
+        let shown = order.log.as_ref().map(|log| log.with_file_name("shown"));
+        let way = order.loaded.settings.notify.clone();
         Ok(Self {
             journal,
             lost: 0,
             clock: Clock::new(),
-            notices,
+            notices: Notices::start(way, order.application.clone(), shown)
+                .map_err(Problem::Start)?,
             pending: None,
             own: Own::new(&order.source),
-            source: clean(&order.source.to_string_lossy()),
+            source: order.source.clone(),
+            options: order.options.clone(),
+            home: order.home.clone(),
+            log: order.log.clone(),
             kept: Duration::ZERO,
             calm: false,
             unreadable: false,
         })
     }
 
-    fn greet(&mut self, order: &Order, table: Table) -> Result<(), Problem> {
-        let end = order.settings.end.of(table.limit);
+    fn greet(&mut self, loaded: Loaded, table: Table) -> Result<Guard, Problem> {
+        let pid = std::process::id();
         self.write(&format!(
-            "fileguard {} watches as process {}: {} of {} files are open, warn at {}, end programs at {}",
+            "fileguard {} watches as process {pid}: {} of {} files are open, {}",
             env!("CARGO_PKG_VERSION"),
-            std::process::id(),
             Number(table.open),
             Number(table.limit),
-            Number(order.settings.warn.of(table.limit)),
-            end.map_or_else(|| "off".into(), |end| Number(end).to_string())
+            limits(&loaded, table)
         ))?;
-        for unknown in &order.unknown {
-            self.write(&format!("{}: {unknown}", self.source))?;
-        }
-        if let Some(problem) = &order.problem {
+        self.remark(&loaded)?;
+        self.tell(&loaded.settings, table)?;
+        if let Some(problem) = &loaded.problem {
             self.write(&format!(
                 "the settings are wrong, so nothing is ended: {}: {problem}",
-                self.source
+                clean(&self.source.to_string_lossy())
             ))?;
-            self.pending = Some(wrong(problem, "Nothing is ended. See fileguard status."));
-        } else if let Some(notices) = &self.notices {
-            notices.over(About::Settings);
+            self.pending = Some(wrong(problem));
+        } else {
+            self.notices.over(About::Settings);
+        }
+        Ok(Guard::new(loaded.settings, loaded.never, pid.cast_signed()))
+    }
+
+    fn remark(&mut self, loaded: &Loaded) -> Result<(), Problem> {
+        for remark in &loaded.remarks {
+            let source = clean(&self.source.to_string_lossy());
+            self.write(&format!("{source}: {remark}"))?;
+        }
+        Ok(())
+    }
+
+    /// Leaves for `fileguard status` what is in use now.
+    fn tell(&mut self, settings: &Settings, table: Table) -> Result<(), Problem> {
+        let Some(log) = &self.log else {
+            return Ok(());
+        };
+        let Limits { warn, end, least } = settings.limits(table.limit);
+        let using = Using {
+            pid: std::process::id().cast_signed(),
+            warn,
+            end,
+            least,
+            never: settings.never.clone(),
+        };
+        let written = serde_json::to_vec(&using)
+            .map_err(io::Error::from)
+            .and_then(|text| replace(&Using::place(log), &text));
+        if let Err(error) = written {
+            self.write(&format!("cannot leave the settings for status: {error}"))?;
         }
         Ok(())
     }
 
     /// Writes down and shows what came out of a look.
-    fn take(&mut self, outcome: Outcome, now: Duration) -> Result<(), Problem> {
+    fn take(&mut self, outcome: Outcome, now: Duration, guard: &mut Guard) -> Result<(), Problem> {
         for line in &outcome.lines {
             self.write(line)?;
         }
         if outcome.notice.is_some() {
             self.pending = outcome.notice;
         }
-        if let Some(notices) = &self.notices {
-            if outcome.calm && !self.calm {
-                notices.over(About::Table);
-            }
-            if outcome.room
-                && let Some(notice) = self.pending.take()
-            {
-                notices.send(notice);
-            }
-            if let Some(failure) = notices.failure() {
-                self.write(&format!("a notification could not be shown: {failure}"))?;
-            }
+        if outcome.calm && !self.calm {
+            self.notices.over(About::Table);
+        }
+        if outcome.room
+            && let Some(notice) = self.pending.take()
+        {
+            self.notices.send(notice);
+        }
+        if let Some(failure) = self.notices.failure() {
+            self.write(&format!("a notification could not be shown: {failure}"))?;
         }
         self.unreadable = false;
         self.calm = outcome.calm;
-        if outcome.calm && now.saturating_sub(self.kept) >= HOUSEKEEPING {
+        if outcome.free >= SPARE && now.saturating_sub(self.kept) >= HOUSEKEEPING {
             self.kept = now;
-            self.keep_house()?;
+            self.keep_house(guard)?;
         }
         Ok(())
     }
@@ -177,31 +229,55 @@ impl Watcher {
         Ok(())
     }
 
-    /// Does what needs to open files, while there is room for it.
-    fn keep_house(&mut self) -> Result<(), Problem> {
+    /// Does what needs to open files, while there is room for it, also during an alarm.
+    fn keep_house(&mut self, guard: &mut Guard) -> Result<(), Problem> {
         self.clock.adjust();
-        let Journal::Log(log) = &mut self.journal else {
-            return Ok(());
-        };
-        if let Err(error) = log.refresh() {
+        guard.refresh();
+        if let Journal::Log(log) = &mut self.journal
+            && let Err(error) = log.refresh()
+        {
             self.write(&error.to_string())?;
         }
-        match self.own.changed() {
-            Some(Change::Wrong(problem)) => {
-                self.write(&format!(
-                    "the changed settings are not used: {}: {problem}",
-                    self.source
-                ))?;
-                self.pending = Some(wrong(
-                    &problem,
-                    "The old ones stay in use. See fileguard status.",
-                ));
-            }
-            Some(Change::Failed(error)) => {
-                self.write(&format!("could not start again after a change: {error}"))?;
-            }
-            None => {}
+        if let Some(seen) = self.own.settings_changed() {
+            self.load(guard, seen)?;
         }
+        // A new program starts without the notes of the last hour, so that waits until all is calm.
+        if self.calm
+            && matches!(self.journal, Journal::Log(_))
+            && let Some(error) = self.own.start_again()
+        {
+            self.write(&format!("could not start the new version: {error}"))?;
+        }
+        Ok(())
+    }
+
+    /// Takes over changed settings in place. When something is wrong with them the other settings
+    /// stay as they were, and nothing is ended until that is repaired.
+    fn load(&mut self, guard: &mut Guard, seen: Identity) -> Result<(), Problem> {
+        let Ok(table) = crate::kernel::table() else {
+            return Ok(());
+        };
+        let loaded = Loaded::from(&self.source, &self.options, table, self.home.as_deref());
+        if loaded.problem.as_ref().is_some_and(Wrong::is_passing) {
+            return Ok(());
+        }
+        self.own.settings_seen = seen;
+        if let Some(problem) = &loaded.problem {
+            guard.stop_ending();
+            self.tell(guard.settings(), table)?;
+            self.write(&format!(
+                "the changed settings are wrong, so nothing is ended: {}: {problem}",
+                clean(&self.source.to_string_lossy())
+            ))?;
+            self.pending = Some(wrong(problem));
+            return Ok(());
+        }
+        self.write(&format!("the settings changed: {}", limits(&loaded, table)))?;
+        self.remark(&loaded)?;
+        self.notices.over(About::Settings);
+        self.notices.set(loaded.settings.notify.clone());
+        self.tell(&loaded.settings, table)?;
+        guard.set(loaded.settings, loaded.never);
         Ok(())
     }
 
@@ -227,12 +303,22 @@ impl Watcher {
     }
 }
 
-fn wrong(problem: &Wrong, text: &str) -> Notice {
+fn limits(loaded: &Loaded, table: Table) -> String {
+    let Limits { warn, end, .. } = loaded.settings.limits(table.limit);
+    let end = end.map_or_else(|| "off".into(), |end| Number(end).to_string());
+    let never = match loaded.settings.never.len() {
+        0 => String::new(),
+        count => format!(", {} on the list", many(length(count), "entry", "entries")),
+    };
+    format!("warn at {}, end programs at {end}{never}", Number(warn))
+}
+
+fn wrong(problem: &Wrong) -> Notice {
     Notice {
         about: About::Settings,
         key: problem.to_string(),
         title: "Settings are wrong".into(),
-        text: text.into(),
+        text: "Nothing is ended. See fileguard status.".into(),
     }
 }
 
@@ -266,47 +352,41 @@ impl Clock {
 
 type Identity = Option<(u64, u64, i64, i64)>;
 
-/// The files this program runs from. When one is replaced, by an update or an editor, the program
-/// starts again in the same process.
+/// The files this program runs from.
 struct Own {
     program: Option<PathBuf>,
+    program_seen: Identity,
     settings: PathBuf,
-    seen: (Identity, Identity),
+    settings_seen: Identity,
 }
 
 impl Own {
     fn new(settings: &Path) -> Self {
         let program = std::env::current_exe().ok();
         Self {
-            seen: (program.as_deref().and_then(identity), identity(settings)),
+            program_seen: program.as_deref().and_then(identity),
             program,
+            settings_seen: identity(settings),
             settings: settings.to_path_buf(),
         }
     }
 
-    /// Starts again after a change, and returns only when it did not. Settings that are wrong are
-    /// not taken over: the guard goes on with those it has.
-    fn changed(&mut self) -> Option<Change> {
-        let program = self.program.clone()?;
-        let now = (identity(&program), identity(&self.settings));
-        if now == self.seen || now.0.is_none() {
+    fn settings_changed(&self) -> Option<Identity> {
+        Some(identity(&self.settings)).filter(|now| *now != self.settings_seen)
+    }
+
+    /// Starts again in the same process when an update replaced the program. Returns only when
+    /// there was none or when that failed.
+    fn start_again(&mut self) -> Option<io::Error> {
+        let program = self.program.as_deref()?;
+        let now = identity(program);
+        if now == self.program_seen || now.is_none() {
             return None;
         }
-        self.seen = now;
-        let table = crate::kernel::table().ok()?;
-        if let Some(problem) = Read::file(&self.settings).checked(table).problem {
-            return Some(Change::Wrong(problem));
-        }
+        self.program_seen = now;
         let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
-        Some(Change::Failed(
-            Command::new(&program).args(arguments).exec(),
-        ))
+        Some(Command::new(program).args(arguments).exec())
     }
-}
-
-enum Change {
-    Wrong(Wrong),
-    Failed(io::Error),
 }
 
 fn identity(path: &Path) -> Identity {

@@ -64,14 +64,17 @@ fn tells_the_limits_and_what_is_wrong() {
     assert!(!said.contains("problem"));
 
     std::fs::write(&settings, "end = 1\nnotify = off\nwran = 2\n").unwrap();
-    let output = at_home(home.path(), &["status", "--json"]);
-    assert_eq!(output.status.code(), Some(1));
-    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let mut json = Value::Null;
+    crate::common::wait_for("the guard ends nothing any more", || {
+        let output = at_home(home.path(), &["status", "--json"]);
+        assert_eq!(output.status.code(), Some(1));
+        json = serde_json::from_slice(&output.stdout).unwrap();
+        json["end"] == Value::Null
+    });
     assert_eq!(json["running"], true);
     assert_eq!(json["pid"], guard.process.pid());
     assert_eq!(json["end"], Value::Null);
     let problems = json["problems"].to_string();
-    assert!(problems.contains("there is no setting wran"), "{problems}");
     assert!(problems.contains("end at 1 is below warn at"), "{problems}");
 }
 

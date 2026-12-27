@@ -1,5 +1,5 @@
 //! Runs the program the way a user does. Every limit here is a few thousand files above what is
-//! open already, and no test opens more than 6,000.
+//! open already, and no test opens more than 7,000.
 
 mod common;
 mod help;

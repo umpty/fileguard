@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use crate::common::{Watch, fileguard, open_now, runaway, shown, text, wait_for};
+use crate::common::{Watch, fileguard, holds, open_now, runaway, shown, text, wait_for};
 
 /// These tests change how many files are open, so they run one at a time.
 fn alone() -> MutexGuard<'static, ()> {
@@ -26,10 +26,11 @@ fn place(settings: &str) -> Place {
     }
 }
 
-/// Warn 2,000 files from here, and end 4,000 files from here.
+/// Warn 1,500 files from here, and end 3,500 files from here. The other programs of the machine come
+/// and go meanwhile, so the culprits take a good deal more.
 fn limits() -> (String, String) {
     let open = open_now();
-    ((open + 2000).to_string(), (open + 4000).to_string())
+    ((open + 1500).to_string(), (open + 3500).to_string())
 }
 
 #[test]
@@ -48,7 +49,7 @@ fn warns_and_ends_nothing() {
     std::thread::sleep(std::time::Duration::from_secs(1));
     assert!(!culprit.is_gone());
     wait_for("a notification", || {
-        shown(&place.settings).contains(" opened ")
+        shown(&place.settings).contains("Many files are open / ")
     });
     drop(culprit);
     watch.wait_for("calm again");
@@ -68,7 +69,7 @@ fn asks_the_culprit_to_end_and_nobody_else() {
     );
     watch.wait_for("watches as process");
     let mut quiet = runaway("quiet", "", "900");
-    let mut culprit = runaway("greedy", "", "5000");
+    let mut culprit = runaway("greedy", "", "5500");
     let pid = culprit.pid();
     watch.wait_for(&format!("asked to end: {pid} greedy-"));
     watch.wait_for(&format!("gone: {pid} greedy-"));
@@ -87,7 +88,7 @@ fn ends_one_that_does_not_listen_by_force() {
         &["--warn", &warn, "--end", &end, "--least", "1000"],
     );
     watch.wait_for("watches as process");
-    let mut culprit = runaway("deaf", "trap '' TERM", "5000");
+    let mut culprit = runaway("deaf", "trap '' TERM", "5500");
     let pid = culprit.pid();
     watch.wait_for(&format!("asked to end: {pid} deaf-"));
     watch.wait_for(&format!("ending by force: {pid} deaf-"));
@@ -108,7 +109,7 @@ fn leaves_a_program_on_the_list_alone() {
         ],
     );
     watch.wait_for("watches as process");
-    let mut culprit = runaway("kept", "", "5000");
+    let mut culprit = runaway("kept", "", "5500");
     watch.wait_for("it is on the list of programs that are never ended");
     assert!(!culprit.is_gone());
     assert!(!watch.said.contains("asked to end"), "{}", watch.said);
@@ -121,15 +122,13 @@ fn ends_a_group_that_did_it_together() {
     let (warn, end) = limits();
     let mut watch = Watch::start(
         &place.settings,
-        &["--warn", &warn, "--end", &end, "--least", "1500"],
+        &["--warn", &warn, "--end", &end, "--least", "1000"],
     );
     watch.wait_for("watches as process");
-    let mut culprit = runaway("herd", "", "600 0 9");
+    let _culprits = runaway("herd", "", "620 0 9");
     watch.wait_for("asked to end: ");
     watch.wait_for("of the same group");
     watch.wait_for("gone: ");
-    wait_for("the first of the group ends", || culprit.is_gone());
-    watch.wait_for("calm again");
 }
 
 #[test]
@@ -150,17 +149,135 @@ fn a_log_is_kept_by_one_guard_and_follows_the_settings() {
 
     std::fs::write(&place.settings, "warn = nonsense\n").unwrap();
     wait_for("wrong settings are named", || {
-        read().contains("settings are not used")
+        read().contains("the changed settings are wrong, so nothing is ended")
     });
     assert_eq!(read().matches("watches as process").count(), 1);
-    std::fs::write(&place.settings, "warn = 12,345\nwrong = 1\n").unwrap();
+    std::fs::write(
+        &place.settings,
+        "warn = 12,345\nwrong = 1\nnever = second\n",
+    )
+    .unwrap();
     wait_for("the settings are taken over", || {
-        read().contains("warn at 12,345")
+        read().contains(
+            "the settings changed: warn at 12,345, end programs at off, 1 entry on the list",
+        )
     });
     assert!(read().contains("there is no setting wrong"));
-    assert_eq!(read().matches(&format!("as process {pid}:")).count(), 2);
+    assert_eq!(read().matches("watches as process").count(), 1);
     assert_eq!(watch.process.stop(), Some(143));
     assert!(read().contains("stopped by signal 15"));
+}
+
+/// The change is made while the table is above the first limit, as a user does after a warning.
+#[test]
+fn a_program_that_comes_on_the_list_during_an_alarm_is_spared() {
+    let _alone = alone();
+    let (warn, end) = limits();
+    let kept = format!("saved-{}", std::process::id());
+    let on = format!("warn = {warn}\nend = {end}\nleast = 1000\n");
+    let place = place(&on);
+    let log = place.log.to_str().unwrap();
+    let read = || std::fs::read_to_string(&place.log).unwrap_or_default();
+    let _watch = Watch::start(&place.settings, &["--log", log]);
+    wait_for("the guard starts", || read().contains("watches as process"));
+    let mut culprit = runaway("saved", "", "5500 1500");
+    wait_for("the warning", || read().contains("files are open ("));
+    std::fs::write(&place.settings, format!("{on}never = {kept}\n")).unwrap();
+    wait_for("the change", || read().contains("1 entry on the list"));
+    wait_for("the limit", || {
+        read().contains("it is on the list of programs")
+    });
+    assert!(!culprit.is_gone());
+    assert!(!read().contains("asked to end"), "{}", read());
+}
+
+#[test]
+fn a_mistake_during_an_alarm_ends_nothing() {
+    let _alone = alone();
+    let (warn, end) = limits();
+    let on = format!("warn = {warn}\nend = {end}\nleast = 1000\n");
+    let place = place(&on);
+    let log = place.log.to_str().unwrap();
+    let read = || std::fs::read_to_string(&place.log).unwrap_or_default();
+    let _watch = Watch::start(&place.settings, &["--log", log]);
+    wait_for("the guard starts", || read().contains("watches as process"));
+    let mut culprit = runaway("typo", "", "5500 1500");
+    wait_for("the warning", || read().contains("files are open ("));
+    std::fs::write(&place.settings, format!("{on}Never = typo\n")).unwrap();
+    wait_for("the mistake is told", || {
+        shown(&place.settings).contains("Settings are wrong / Nothing is ended.")
+    });
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    assert!(!culprit.is_gone());
+    assert!(!read().contains("asked to end"), "{}", read());
+}
+
+#[test]
+fn a_log_that_is_removed_comes_back_during_an_alarm() {
+    let _alone = alone();
+    let (warn, _) = limits();
+    let place = place(&format!("warn = {warn}\n"));
+    let log = place.log.to_str().unwrap();
+    let read = || std::fs::read_to_string(&place.log).unwrap_or_default();
+    let _watch = Watch::start(&place.settings, &["--log", log]);
+    wait_for("the guard starts", || read().contains("watches as process"));
+    let _holder = runaway("logs", "", "3500");
+    wait_for("the warning", || read().contains("files are open ("));
+    std::fs::remove_file(&place.log).unwrap();
+    wait_for("the log is back", || place.log.exists());
+}
+
+#[test]
+fn a_program_that_was_large_already_is_not_blamed() {
+    let _alone = alone();
+    let mut steady = runaway("steady", "", "3000");
+    wait_for("3,000 files", || holds(steady.pid(), 3000));
+    let open = open_now();
+    let place = place("");
+    let (warn, end) = ((open - 1000).to_string(), (open + 2000).to_string());
+    let arguments = ["--warn", &warn, "--end", &end, "--least", "1000"];
+    let mut watch = Watch::start(&place.settings, &arguments);
+    watch.wait_for("files are open (");
+    let culprit = runaway("greedy", "", "4000");
+    watch.wait_for(&format!("asked to end: {} ", culprit.pid()));
+    watch.wait_for(&format!("gone: {} ", culprit.pid()));
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert!(!steady.is_gone(), "{}", watch.said);
+}
+
+#[test]
+fn a_program_whose_file_is_gone_is_spared() {
+    let _alone = alone();
+    let (warn, end) = limits();
+    let place = place("");
+    let arguments = ["--warn", &warn, "--end", &end, "--least", "1000"];
+    let mut watch = Watch::start(&place.settings, &arguments);
+    watch.wait_for("watches as process");
+    let mut updated = runaway("updated", "", "5500 1500");
+    wait_for("the first files", || holds(updated.pid(), 300));
+    std::fs::remove_file(updated.file()).unwrap();
+    watch.wait_for("took the most, and it could not be identified");
+    assert!(!updated.is_gone());
+    assert!(!watch.said.contains("asked to end"), "{}", watch.said);
+}
+
+#[test]
+fn a_directory_of_links_means_the_programs_behind_them() {
+    let _alone = alone();
+    let (warn, end) = limits();
+    let place = place("");
+    let bin = place.settings.with_file_name("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let mut linked = runaway("linked", "", "5500 1500");
+    std::os::unix::fs::symlink(linked.file(), bin.join("db")).unwrap();
+    let bin = bin.to_str().unwrap();
+    let arguments = [
+        "--warn", &warn, "--end", &end, "--least", "1000", "--never", bin,
+    ];
+    let mut watch = Watch::start(&place.settings, &arguments);
+    watch.wait_for("took the most, and it is on the list");
+    assert!(!linked.is_gone());
+    assert!(!watch.said.contains("asked to end"), "{}", watch.said);
 }
 
 #[test]

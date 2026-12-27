@@ -85,6 +85,9 @@ pub trait System {
     /// How many files would close with this process, estimated from a sample: a file that another
     /// process holds too stays open.
     fn own_files(&mut self, pid: i32) -> u64;
+    /// Whether most of the open files of the first process are the very same in the second one, as
+    /// after a fork. They close with the last of the two.
+    fn shares(&mut self, one: i32, other: i32) -> bool;
     /// Signals the process only when the id still belongs to the program that was seen.
     fn signal(&mut self, target: Target, signal: Signal) -> Result<(), Refusal>;
     fn is_running(&mut self, target: Target) -> bool;

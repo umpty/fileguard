@@ -52,6 +52,8 @@ wait_until_gone() {
 finish() {
   rest 2
   sudo pkill -TERM -x fileguard || true
+  pkill -9 -x runaway || true
+  pkill -9 -x perl || true
   wait "$guarding" || true
   echo "== $name"
   sudo cat "$log"
@@ -78,12 +80,12 @@ expect_not() {
 AS=(env)
 
 # The table is full before the guard may act: only the last percent is the limit.
-begin full --warn 90% --end 99% --least 5%
+begin full --warn 85% --end 99% --least 5%
 RUNAWAY="60000 0 4" bash -c 'exec "$0"' "$work/runaway" > "$work/full.out" 2>&1 &
 culprit=$!
 wait_until_gone "$culprit" || true
 finish
-expect 'ending by force: .*runaway' 'ends the culprit in a full table'
+expect 'asked to end: .*runaway' 'ends the culprit in a full table'
 expect 'gone: .*runaway' 'sees that it is gone'
 expect 'calm again' 'the table is free again'
 grep -q 'Too many open files in system' "$work/full.out" && echo "ok   full: the table was really full" || { echo "::error::full: the table was never full"; status=1; }
@@ -123,9 +125,11 @@ perl -e '
   sleep 600' &
 culprit=$!
 wait_until_gone "$culprit" || true
+rest 2
+left=$(pgrep -x perl || true)
 finish
 expect '^[^ ]* asked to end: .* perl' 'asks the family'
-if pgrep -x perl > /dev/null; then
+if [ -n "$left" ]; then
   echo "::error::fork: a member of the family is left"
   status=1
 else
@@ -146,7 +150,10 @@ fi
 
 # A culprit of another user is named as far as possible, and nothing else is ended.
 begin other --warn 20% --end 40% --least 5%
-sudo bash -c "ulimit -n 65536; RUNAWAY='60000 0 1' '$work/runaway' > /dev/null 2>&1 & echo \$! > '$work/other.pid'"
+as_root() {
+  sudo bash -c "ulimit -n 65536; RUNAWAY='60000 0 1' '$work/runaway' > /dev/null 2>&1 & echo \$! > '$work/other.pid'"
+}
+as_root
 rest 4
 finish
 expect 'nothing to end.*other users took at least' 'says that nothing may be ended, and whose it is'
@@ -155,7 +162,10 @@ grep -q 'Not by a program of yours' "$work/stand-in.said" && echo "ok   other: s
 
 # The administrator sees it, and still ends nothing of the system.
 AS=(sudo)
+sudo kill -9 "$(cat "$work/other.pid")"
+rest 1
 begin administrator --warn 20% --end 40% --least 5%
+as_root
 rest 3
 finish
 expect 'runaway' 'the administrator sees who it is'

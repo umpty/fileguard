@@ -197,12 +197,8 @@ impl System for Mac {
         let step = count.div_ceil(SAMPLES).max(1);
         let (mut own, mut seen) = (0, 0);
         for file in files.step_by(step) {
-            let flavor = match file.kind() {
-                TYPE_VNODE => FILE_VNODE,
-                TYPE_SOCKET => FILE_SOCKET,
-                TYPE_PIPE => FILE_PIPE,
-                TYPE_KQUEUE => FILE_KQUEUE,
-                _ => continue,
+            let Some(flavor) = flavor(file.kind()) else {
+                continue;
             };
             let mut buffer = [0_u8; 2 * PATH];
             if file_info(pid, file.number(), flavor, &mut buffer) {
@@ -212,6 +208,32 @@ impl System for Mac {
         }
         let all = u64::try_from(count).unwrap_or(u64::MAX);
         (all * own).checked_div(seen).unwrap_or(all)
+    }
+
+    fn shares(&mut self, one: i32, other: i32) -> bool {
+        let Some(files) = self.list(one) else {
+            return false;
+        };
+        let step = files.len().div_ceil(SAMPLES).max(1);
+        let (mut same, mut seen) = (0, 0);
+        for file in files.step_by(step) {
+            let Some(flavor) = flavor(file.kind()) else {
+                continue;
+            };
+            let mut mine = [0_u8; 2 * PATH];
+            let mut theirs = [0_u8; 2 * PATH];
+            if !file_info(one, file.number(), flavor, &mut mine) {
+                continue;
+            }
+            seen += 1;
+            if unsigned(&mine, 4) & SHARED != 0
+                && file_info(other, file.number(), flavor, &mut theirs)
+                && identity(flavor, &mine) == identity(flavor, &theirs)
+            {
+                same += 1;
+            }
+        }
+        same * 2 > seen
     }
 
     fn signal(&mut self, target: Target, signal: Signal) -> Result<(), Refusal> {
@@ -248,6 +270,28 @@ impl System for Mac {
     fn is_running(&mut self, target: Target) -> bool {
         version(target.pid) == Some(target.version)
             && info::<64>(target.pid, SHORT_INFO).is_some_and(|info| unsigned(&info, 12) != ZOMBIE)
+    }
+}
+
+fn flavor(kind: u32) -> Option<c_int> {
+    match kind {
+        TYPE_VNODE => Some(FILE_VNODE),
+        TYPE_SOCKET => Some(FILE_SOCKET),
+        TYPE_PIPE => Some(FILE_PIPE),
+        TYPE_KQUEUE => Some(FILE_KQUEUE),
+        _ => None,
+    }
+}
+
+/// What tells one open file from another: its position, device and number, or for sockets and
+/// pipes the handle that the kernel gives them.
+fn identity(flavor: c_int, info: &[u8]) -> (&[u8], &[u8]) {
+    const STAT: usize = FILE_INFO;
+    const HANDLE: usize = FILE_INFO + 136;
+    if flavor == FILE_SOCKET || flavor == FILE_PIPE {
+        (&info[HANDLE..HANDLE + 8], &[])
+    } else {
+        (&info[8..16], &info[STAT..STAT + 16])
     }
 }
 
@@ -473,6 +517,51 @@ mod tests {
             end(child);
             assert!((least..=most).contains(&files), "{own} {copies}: {files}");
         }
+    }
+
+    #[test]
+    fn knows_who_shares_files_after_a_fork() {
+        let mut mac = Mac::new().unwrap();
+        let script = "my $directory = $ARGV[0]; my @open;
+            for (1 .. 300) { open(my $file, '+>', \"$directory/$_\") or die; push @open, $file }
+            pipe(my $read, my $write) or die;
+            my $child = fork; if (!$child) { sleep 600 }
+            $| = 1; print pack('l', $child); sleep 600";
+        let start = || {
+            let directory = tempfile::tempdir().unwrap();
+            let mut child = Command::new("/bin/sh")
+                .args([
+                    "-c",
+                    "ulimit -n 2000; exec /usr/bin/perl -e \"$@\"",
+                    "sh",
+                    script,
+                ])
+                .arg(directory.path())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut number = [0; 4];
+            let output = child.stdout.as_mut().unwrap();
+            io::Read::read_exact(output, &mut number).unwrap();
+            (child, i32::from_ne_bytes(number))
+        };
+        let (first, first_child) = start();
+        let (second, second_child) = start();
+        let (one, two) = (first.id().cast_signed(), second.id().cast_signed());
+        let found = [
+            mac.shares(one, first_child),
+            mac.shares(first_child, one),
+            mac.shares(one, two),
+            mac.shares(one, second_child),
+            mac.shares(one, 1),
+        ];
+        for child in [first_child, second_child] {
+            // SAFETY: kill takes two numbers and touches no memory of this process.
+            unsafe { libc::kill(child, libc::SIGKILL) };
+        }
+        end(first);
+        end(second);
+        assert_eq!(found, [true, true, false, false, false]);
     }
 
     #[test]
