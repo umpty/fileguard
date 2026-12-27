@@ -64,7 +64,7 @@ Homebrew or the umpty installer, and the same command again. A running guard tak
 | From crossing the limit to the culprit being gone, in a full table | under 0.5 s | `live/measure.sh` |
 | Start, `--version` | under 50 ms | `live/measure.sh` |
 
-Measured on a busy Apple M4 Max with macOS 27.2: 0.33 s of processor time in 31 minutes, which is 0.02% of a core, 2 MB of memory and 4 open files, all of it flat, also for a guard that was above its first limit for the whole time. The tests with a full table passed on macOS 15, 26 and 27. In a full table on a worker of GitHub with macOS 26: from the last look before the limit to the culprit being gone 0.08 to 0.1 s.
+Measured on a busy Apple M4 Max with macOS 27.2: 0.1 s of processor time in eight minutes, which is 0.02% of a core, 2.8 MB of memory and 4 open files. An earlier version was watched for 31 minutes and all of it stayed flat, also for a guard that was above its first limit for the whole time. The tests with a full table passed on macOS 15, 26 and 27. In a full table on a worker of GitHub with macOS 26: from the last look before the limit to the culprit being gone 0.08 to 0.1 s.
 
 ## Entry points
 
