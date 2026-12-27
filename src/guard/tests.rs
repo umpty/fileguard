@@ -102,14 +102,15 @@ fn says_it_again_when_it_grows_and_less_often_when_it_does_not() {
 fn a_slow_leak_is_not_taken_for_normal() {
     let mut run = Run::new("end = 40%", vec![process(10, 100), process(11, 100)]);
     for minute in 0..45 {
-        run.system.set(10, 100 + minute * 400);
+        run.system.set(10, 100 + minute.min(30) * 600);
         run.looks(240, 250);
     }
     assert_eq!(run.lines, [] as [String; 0]);
-    run.system.set(11, 9000);
-    run.system.set(10, 33_000);
+    run.system.set(10, 22_000);
+    run.system.set(11, 19_000);
     run.look(1000);
     assert_eq!(run.signals(), [(10, Signal::Ask)]);
+    assert_eq!(run.said("21,900 more than at"), 1);
 
     let mut run = Run::new("end = 40%", vec![process(10, 18_000), process(11, 100)]);
     for _ in 0..8 {
@@ -257,6 +258,33 @@ fn files_that_are_shared_do_not_count_as_freed() {
 }
 
 #[test]
+fn what_was_asked_frees_only_what_is_its_own() {
+    let mut run = Run::new("end = 40%", vec![process(10, 100), process(11, 100)]);
+    run.system.manners.insert(10, Manner::IgnoresAsking);
+    run.system.set(10, 45_000);
+    run.system.shared.insert(10, 40_000);
+    run.system.base = 40_000;
+    run.look(1000);
+    run.system.set(11, 6000);
+    run.look(1000);
+    assert!(run.signals().iter().any(|(pid, _)| *pid == 11));
+}
+
+#[test]
+fn files_that_are_still_closing_are_not_blamed_on_the_next_one() {
+    let mut run = Run::new("end = 40%", vec![process(10, 100), process(11, 100)]);
+    run.system.set(10, 60_000);
+    run.system.set(11, 20_000);
+    run.look(1000);
+    run.system.base = 60_000;
+    run.looks(50, 20);
+    assert_eq!(run.signals(), [(10, Signal::Ask)]);
+    assert_eq!(run.said("nothing to end"), 0);
+    run.looks(150, 20);
+    assert_eq!(run.signals().len(), 2, "two seconds are enough");
+}
+
+#[test]
 fn one_that_does_not_die_does_not_stop_the_guard() {
     let mut run = Run::new("end = 40%", vec![process(10, 100), process(11, 100)]);
     run.system.manners.insert(10, Manner::Lingers);
@@ -311,6 +339,8 @@ fn says_so_when_nothing_may_be_ended() {
         ),
         1
     );
+    assert_eq!(run.said("other users took at least 45,000"), 1);
+    assert_eq!(run.said("took the most"), 0);
     assert!(run.notices[0].contains("no program that fileguard may end"));
 
     let mut run = Run::new("never = program10", vec![process(10, 100), root]);
@@ -344,7 +374,7 @@ fn what_was_asked_counts_with_the_files_it_has_by_now() {
     run.system.set(10, 34_000);
     run.system.set(11, 8000);
     run.look(1000);
-    run.system.set(10, 50_000);
+    run.system.set(10, 66_000);
     run.look(1000);
     assert!(run.signals().iter().all(|(pid, _)| *pid == 10));
 }

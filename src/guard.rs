@@ -63,6 +63,8 @@ struct Alarm {
     first_asked: Option<Duration>,
     below_since: Option<Duration>,
     asked: Vec<Asked>,
+    /// When programs went that were ended, and how many files the system still has to close.
+    closing: Vec<(Duration, u64)>,
     refused: HashSet<Target>,
     nobody: bool,
     ended: HashMap<String, usize>,
@@ -74,6 +76,8 @@ struct Asked {
     /// How many of its files close with it, out of how many, when it was asked.
     own: u64,
     all: u64,
+    /// What it would free when it was seen last.
+    last: u64,
     forced: Option<Duration>,
 }
 
@@ -108,7 +112,7 @@ impl Guard {
         };
 
         if let Some(alarm) = &mut self.alarm {
-            alarm.check(system, table, &mut outcome);
+            alarm.check(system, now, table, &mut outcome);
             if table.open < warn - warn / 10 {
                 outcome
                     .lines
@@ -289,12 +293,10 @@ impl Guard {
         if force {
             alarm.force(system, now, outcome);
         }
-        let mut expected = alarm.asked.iter().fold(table.open, |open, asked| {
-            let hopeful = asked
-                .forced
-                .is_none_or(|forced| now.saturating_sub(forced) < TIME_TO_DIE);
-            open.saturating_sub(if hopeful { asked.frees(processes) } else { 0 })
-        });
+        for asked in &mut alarm.asked {
+            asked.last = asked.frees(processes);
+        }
+        let mut expected = alarm.expected(now, table, before.unseen_gain(processes, table.open));
         let line = line_of(self.pid, processes);
         let least = self.settings.least.of(table.limit);
         let goal = if force && patience < HURRY {
@@ -328,7 +330,15 @@ impl Guard {
                 Number(least)
             );
             let most = processes.iter().max_by_key(|process| before.gain(process));
-            if let Some(most) = most
+            let hidden = before.unseen_gain(processes, table.open);
+            if hidden >= least {
+                _ = write!(
+                    text,
+                    ". Processes of the system or of other users took at least {}",
+                    Number(hidden)
+                );
+            } else if let Some(most) = most
+                && before.gain(most) >= least
                 && let Some(reason) = protection(most, &line, &self.settings.never, system)
             {
                 let name = name(system, most);
@@ -368,6 +378,7 @@ impl Alarm {
             first_asked: None,
             below_since: None,
             asked: Vec::new(),
+            closing: Vec::new(),
             refused: HashSet::new(),
             nobody: false,
             ended: HashMap::new(),
@@ -375,7 +386,13 @@ impl Alarm {
     }
 
     /// Notes which of the programs that got a signal are really gone.
-    fn check(&mut self, system: &mut impl System, table: Table, outcome: &mut Outcome) {
+    fn check(
+        &mut self,
+        system: &mut impl System,
+        now: Duration,
+        table: Table,
+        outcome: &mut Outcome,
+    ) {
         let (left, gone): (Vec<Asked>, Vec<Asked>) = std::mem::take(&mut self.asked)
             .into_iter()
             .partition(|asked| system.is_running(asked.target));
@@ -398,6 +415,7 @@ impl Alarm {
         ));
         let last = gone.last().map(|asked| asked.target);
         for asked in gone {
+            self.closing.push((now, asked.last));
             *self.ended.entry(asked.name).or_default() += 1;
         }
         let mut ended: Vec<(&String, &usize)> = self.ended.iter().collect();
@@ -451,6 +469,7 @@ impl Alarm {
                         name,
                         own,
                         all,
+                        last: own,
                         forced: force.then_some(now),
                     });
                 }
@@ -479,6 +498,19 @@ impl Alarm {
             outcome.lines.push(text);
         }
         freed
+    }
+
+    /// How many files stay open once everything that was signalled is gone. A process goes before
+    /// its files are closed. Until then they belong to nobody that can be seen.
+    fn expected(&mut self, now: Duration, table: Table, unseen_gain: u64) -> u64 {
+        let recent = |since: Duration| now.saturating_sub(since) < TIME_TO_DIE;
+        self.closing.retain(|(gone, _)| recent(*gone));
+        let closing: u64 = self.closing.iter().map(|(_, files)| files).sum();
+        self.asked
+            .iter()
+            .filter(|asked| asked.forced.is_none_or(recent))
+            .fold(table.open, |open, asked| open.saturating_sub(asked.last))
+            .saturating_sub(closing.min(unseen_gain))
     }
 
     fn force(&mut self, system: &mut impl System, now: Duration, outcome: &mut Outcome) {
