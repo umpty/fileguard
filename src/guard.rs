@@ -571,7 +571,7 @@ impl Alarm {
     ) {
         for asked in &mut self.asked {
             let waited = now.saturating_sub(asked.since);
-            if asked.forced.is_some() || waited.is_zero() || waited < patience {
+            if asked.forced.is_some() || waited < patience {
                 continue;
             }
             asked.forced = Some(now);

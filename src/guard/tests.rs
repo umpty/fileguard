@@ -276,6 +276,20 @@ fn deals_with_one_culprit_at_a_time() {
 }
 
 #[test]
+fn the_next_one_waits_while_the_first_has_time() {
+    let mut run = Run::new("end = 40%", vec![process(10, 100), process(11, 100)]);
+    run.system.manners.insert(10, Manner::IgnoresAsking);
+    run.system.set(10, 42_000);
+    run.system.set(11, 41_000);
+    run.look(1000);
+    run.looks(400, 20);
+    assert_eq!(run.signals(), [(10, Signal::Ask)]);
+    run.looks(200, 20);
+    let first = [(10, Signal::Ask), (10, Signal::Force), (11, Signal::Ask)];
+    assert_eq!(run.signals(), first);
+}
+
+#[test]
 fn a_member_of_the_group_that_took_nothing_is_spared() {
     let mut all: Vec<Process> = (20..23).map(|pid| process(pid, 100)).collect();
     for one in &mut all {
