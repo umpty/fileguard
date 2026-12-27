@@ -293,7 +293,7 @@ impl Own {
             return None;
         }
         self.seen = now;
-        let table = Mac::new().and_then(|mut mac| mac.table()).ok()?;
+        let table = crate::kernel::table().ok()?;
         if let Some(problem) = Read::file(&self.settings).checked(table).problem {
             return Some(Change::Wrong(problem));
         }

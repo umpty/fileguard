@@ -1,8 +1,8 @@
 //! Notifications. Showing one starts a program, which can take long or fail, so it happens in a
 //! thread of its own and the guard never waits for it.
 
-use std::io;
-use std::os::unix::fs::MetadataExt;
+use std::io::{self, Write};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
@@ -235,17 +235,18 @@ impl Memory {
     }
 }
 
+/// Puts a new file in place in one step, so that a guard that is killed leaves no half of it.
 fn write_private(file: &Path, content: &[u8]) -> io::Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
+    let new = file.with_extension("new");
     std::fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW)
-        .open(file)?
-        .write_all(content)
+        .open(&new)?
+        .write_all(content)?;
+    std::fs::rename(new, file)
 }
 
 fn screen_user() -> u32 {

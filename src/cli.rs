@@ -14,7 +14,7 @@ use crate::app;
 use crate::banner::{self, Shown};
 use crate::culprit::is_listed;
 use crate::journal::{Journal, Log};
-use crate::kernel::{Mac, effective_user};
+use crate::kernel::{self, Mac, effective_user};
 use crate::list::list;
 use crate::notice::{FORBIDDEN, Way, introduce};
 use crate::service::{Place, has_administrator};
@@ -267,14 +267,13 @@ fn place() -> Result<Place, Failure> {
     Ok(Place::of(effective_user(), |name| std::env::var_os(name))?)
 }
 
-fn read_table(mac: &mut Mac) -> Result<Table, Failure> {
-    mac.table()
-        .map_err(|error| format!("cannot read the table of open files: {error}").into())
+fn read_table() -> Result<Table, Failure> {
+    kernel::table().map_err(|error| format!("cannot read the table of open files: {error}").into())
 }
 
 fn show_list(arguments: &ListArguments) -> Result<u8, Failure> {
     let mut mac = Mac::new()?;
-    let table = read_table(&mut mac)?;
+    let table = read_table()?;
     let top = (!arguments.all).then_some(arguments.top.unwrap_or(TOP));
     let listing = list(&mut mac, table, top);
     if arguments.json {
@@ -290,7 +289,7 @@ fn start_watch(arguments: &WatchArguments) -> Result<u8, Failure> {
         None => place()?.settings,
     };
     let shown = clean(&source.to_string_lossy());
-    let table = read_table(&mut Mac::new()?)?;
+    let table = read_table()?;
     let mut read = Read::file(&source);
     arguments.apply(&mut read.settings);
     let read = read.checked(table);
@@ -367,7 +366,7 @@ fn turn_on(arguments: &SwitchArguments) -> Result<u8, Failure> {
     let pid = place.turn_on(&program)?;
     let settings_now = Read::file(&place.settings).settings;
     if settings_now.notify == Way::Screen {
-        let table = read_table(&mut Mac::new()?)?;
+        let table = read_table()?;
         let from = Number(settings_now.warn.of(table.limit));
         let text = format!("It warns from {from} open files.");
         if let Err(error) = introduce(&place.application, "The guard is on", &text) {
@@ -404,7 +403,7 @@ fn turn_off(arguments: &SwitchArguments) -> Result<u8, Failure> {
 fn show_status(json: bool) -> Result<u8, Failure> {
     let place = place()?;
     let mut mac = Mac::new()?;
-    let table = read_table(&mut mac)?;
+    let table = read_table()?;
     let mut problems = Vec::new();
     let pid = place.running().unwrap_or_else(|error| {
         problems.push(format!("cannot read the log: {error}"));

@@ -42,17 +42,26 @@ const SAMPLES: usize = 64;
 type SignalWithToken = unsafe extern "C" fn(*mut [u32; 8], c_int) -> c_int;
 type Responsible = unsafe extern "C" fn(c_int) -> c_int;
 
-#[repr(C)]
+/// An open file as the kernel lists it. Whole numbers, because a buffer of zeros of those takes no
+/// memory before it is used.
 #[derive(Clone, Copy)]
-struct Descriptor {
-    number: i32,
-    kind: u32,
+#[repr(transparent)]
+struct Descriptor(u64);
+
+impl Descriptor {
+    fn number(self) -> i32 {
+        signed(&self.0.to_ne_bytes(), 0)
+    }
+
+    fn kind(self) -> u32 {
+        unsigned(&self.0.to_ne_bytes(), 4)
+    }
 }
 
 /// The running system. Its buffers are made once, before they are needed.
 pub struct Mac {
     pids: Vec<c_int>,
-    descriptors: Vec<Descriptor>,
+    descriptors: Vec<u64>,
     signal: Option<SignalWithToken>,
     responsible: Option<Responsible>,
 }
@@ -64,15 +73,15 @@ impl Mac {
         let processes = usize::try_from(number(c"kern.maxproc")?).unwrap_or(0) + SPARE;
         Ok(Self {
             pids: vec![0; processes],
-            descriptors: vec![Descriptor { number: 0, kind: 0 }; most],
+            descriptors: vec![0; most],
             signal: signal_with_token(),
             responsible: responsible(),
         })
     }
 
-    fn list(&mut self, pid: c_int) -> Option<&[Descriptor]> {
-        let size = c_int::try_from(self.descriptors.len() * size_of::<Descriptor>()).ok()?;
-        // SAFETY: the kernel writes at most `size` bytes into the buffer, and any bytes are a valid Descriptor.
+    fn list(&mut self, pid: c_int) -> Option<impl ExactSizeIterator<Item = Descriptor>> {
+        let size = c_int::try_from(self.descriptors.len() * size_of::<u64>()).ok()?;
+        // SAFETY: the kernel writes at most `size` bytes into the buffer, and any bytes are a valid number.
         let written = unsafe {
             *libc::__error() = 0;
             libc::proc_pidinfo(
@@ -86,17 +95,15 @@ impl Mac {
         if written <= 0 && io::Error::last_os_error().raw_os_error() != Some(0) {
             return None;
         }
-        let count = usize::try_from(written).ok()? / size_of::<Descriptor>();
-        self.descriptors.get(..count)
+        let count = usize::try_from(written).ok()? / size_of::<u64>();
+        let found = self.descriptors.get(..count)?;
+        Some(found.iter().map(|file| Descriptor(*file)))
     }
 }
 
 impl System for Mac {
     fn table(&mut self) -> io::Result<Table> {
-        Ok(Table {
-            open: number(c"kern.num_files")?,
-            limit: number(c"kern.maxfiles")?,
-        })
+        table()
     }
 
     fn processes(&mut self) -> Vec<Process> {
@@ -155,11 +162,11 @@ impl System for Mac {
     fn details(&mut self, pid: i32) -> Details {
         let mut kinds = Kinds::default();
         let mut newest = None;
-        for file in self.list(pid).unwrap_or_default() {
-            match file.kind {
+        for file in self.list(pid).into_iter().flatten() {
+            match file.kind() {
                 TYPE_VNODE => {
                     kinds.files += 1;
-                    newest = Some(file.number);
+                    newest = Some(file.number());
                 }
                 TYPE_SOCKET => kinds.sockets += 1,
                 TYPE_PIPE => kinds.pipes += 1,
@@ -186,10 +193,11 @@ impl System for Mac {
         let Some(files) = self.list(pid) else {
             return 0;
         };
-        let step = files.len().div_ceil(SAMPLES).max(1);
+        let count = files.len();
+        let step = count.div_ceil(SAMPLES).max(1);
         let (mut own, mut seen) = (0, 0);
-        for file in files.iter().step_by(step) {
-            let flavor = match file.kind {
+        for file in files.step_by(step) {
+            let flavor = match file.kind() {
                 TYPE_VNODE => FILE_VNODE,
                 TYPE_SOCKET => FILE_SOCKET,
                 TYPE_PIPE => FILE_PIPE,
@@ -197,12 +205,12 @@ impl System for Mac {
                 _ => continue,
             };
             let mut buffer = [0_u8; 2 * PATH];
-            if file_info(pid, file.number, flavor, &mut buffer) {
+            if file_info(pid, file.number(), flavor, &mut buffer) {
                 seen += 1;
                 own += u64::from(unsigned(&buffer, 4) & SHARED == 0);
             }
         }
-        let all = u64::try_from(files.len()).unwrap_or(u64::MAX);
+        let all = u64::try_from(count).unwrap_or(u64::MAX);
         (all * own).checked_div(seen).unwrap_or(all)
     }
 
@@ -241,6 +249,14 @@ impl System for Mac {
         version(target.pid) == Some(target.version)
             && info::<64>(target.pid, SHORT_INFO).is_some_and(|info| unsigned(&info, 12) != ZOMBIE)
     }
+}
+
+/// How full the table of open files is.
+pub fn table() -> io::Result<Table> {
+    Ok(Table {
+        open: number(c"kern.num_files")?,
+        limit: number(c"kern.maxfiles")?,
+    })
 }
 
 /// The user this process acts for.
