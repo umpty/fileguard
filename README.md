@@ -63,7 +63,7 @@ Ending a program can cost work, so it is off by default. To turn it on, change o
 end = 40%
 ```
 
-When 40% of the table is used, the program that took the most files since all was calm gets the request to end (SIGTERM). When it is still there after half of the time in which the table would be full at the present speed, and at the latest after ten seconds, it is ended by force (SIGKILL). When the table is full already, that happens at once. When no single program took enough, but the processes of one command did together, they are all ended.
+When 40% of the table is used, the program that took the most files in the last hour gets the request to end (SIGTERM). When it is still there after half of the time in which the table would be full at the present speed, and at the latest after ten seconds, it is ended by force (SIGKILL). When the table fills within two seconds, everything that took enough is ended, and when it is nearly full already, without asking first. When no single program took enough, but the processes of one command did together, they are all ended.
 
 These are never ended:
 
@@ -90,7 +90,7 @@ never = /usr/local/bin
 ```
 
 - `warn` and `end` are a share of the table, such as `20%`, or a number of files. `warn = auto` is 20%, and on a small Mac at least 12,000 files or half of the table.
-- `least` is what a program must have taken to be ended.
+- `least` is what a program must have taken in the last hour to be ended.
 - `never` is the name of a program or an application, or a path with everything below it. Upper and lower case are the same. `fileguard status` shows how many running processes each one means.
 - `notify` is `on`, `off`, or the full path of a program that gets the title and the text as its two arguments.
 

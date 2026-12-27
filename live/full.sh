@@ -17,8 +17,15 @@ ulimit -n 65536
 rustc --edition 2024 -O -o "$work/runaway" "$here/runaway.rs"
 printf '#!/bin/sh\necho "$1 / $2" >> "$0.said"\n' > "$work/stand-in"
 chmod +x "$work/stand-in"
+mkfifo "$work/never"
+exec 9<> "$work/never"
 status=0
 guarding=
+
+# Starting the program sleep fails as long as the table is full.
+rest() {
+  read -rt "$1" -u 9 || true
+}
 
 # Everything that is needed while the table is full is a builtin of this shell.
 begin() {
@@ -30,7 +37,7 @@ begin() {
   guarding=$!
   for _ in {1..200}; do
     if sudo grep -q 'watches as process' "$log" 2> /dev/null; then break; fi
-    sleep 0.1
+    rest 0.1
   done
 }
 
@@ -43,7 +50,7 @@ wait_until_gone() {
 }
 
 finish() {
-  sleep 2
+  rest 2
   sudo pkill -TERM -x fileguard || true
   wait "$guarding" || true
   echo "== $name"
@@ -129,7 +136,7 @@ fi
 # A culprit of another user is named as far as possible, and nothing else is ended.
 begin other --warn 20% --end 40% --least 5%
 sudo bash -c "ulimit -n 65536; RUNAWAY='60000 0 1' '$work/runaway' > /dev/null 2>&1 & echo \$! > '$work/other.pid'"
-sleep 4
+rest 4
 finish
 expect 'nothing to end' 'says that nothing may be ended'
 expect_not 'asked to end|by force' 'ends nothing else'
@@ -138,7 +145,7 @@ grep -q 'Not by a program of yours' "$work/stand-in.said" && echo "ok   other: s
 # The administrator sees it, and still ends nothing of the system.
 AS=(sudo)
 begin administrator --warn 20% --end 40% --least 5%
-sleep 3
+rest 3
 finish
 expect 'runaway' 'the administrator sees who it is'
 expect 'it belongs to the system' 'says why it is not ended'

@@ -1,6 +1,6 @@
 //! What to do at each look at the table. Decides and signals, and leaves writing to the caller.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::time::Duration;
 
@@ -16,8 +16,12 @@ const SHORTEST_WAIT: Duration = Duration::from_millis(20);
 const LONGEST_WAIT: Duration = Duration::from_millis(250);
 const LONGEST_PATIENCE: Duration = Duration::from_secs(10);
 const LEAST_PATIENCE: Duration = Duration::from_millis(40);
+/// With less patience than this, everything that took enough is ended and not only what is needed.
+const HURRY: Duration = Duration::from_secs(1);
 const TIME_TO_DIE: Duration = Duration::from_secs(2);
-const CALM_EVERY: Duration = Duration::from_secs(60);
+/// What a program took is counted since the oldest of these, about an hour ago.
+const CALM_EVERY: Duration = Duration::from_secs(600);
+const CALM_KEPT: usize = 6;
 const FIRST_REPEAT: Duration = Duration::from_secs(60);
 const LAST_REPEAT: Duration = Duration::from_secs(3600);
 const LOOK_AGAIN: Duration = Duration::from_secs(1);
@@ -41,9 +45,9 @@ pub struct Outcome {
 pub struct Guard {
     settings: Settings,
     pid: i32,
-    calm: Calm,
+    calm: VecDeque<Calm>,
+    never_calm: Calm,
     calm_at: Option<Duration>,
-    calm_clock: String,
     last: Option<(Duration, u64)>,
     speed: f64,
     alarm: Option<Alarm>,
@@ -78,9 +82,9 @@ impl Guard {
         Self {
             settings,
             pid,
-            calm: Calm::default(),
+            calm: VecDeque::new(),
+            never_calm: Calm::default(),
             calm_at: None,
-            calm_clock: String::new(),
             last: None,
             speed: 0.0,
             alarm: None,
@@ -110,7 +114,6 @@ impl Guard {
                     .lines
                     .push(format!("calm again, {} files are open", Number(table.open)));
                 self.alarm = None;
-                self.calm_at = None;
             }
         }
         if self.alarm.is_none() && table.open < warn {
@@ -118,9 +121,10 @@ impl Guard {
                 .calm_at
                 .is_none_or(|before| now.saturating_sub(before) >= CALM_EVERY)
             {
-                self.calm = Calm::of(&system.processes(), table.open);
+                self.calm.truncate(CALM_KEPT - 1);
+                self.calm
+                    .push_front(Calm::of(&system.processes(), table.open, clock));
                 self.calm_at = Some(now);
-                clock.clone_into(&mut self.calm_clock);
             }
             outcome.calm = true;
             outcome.wait = pause(table, None, self.speed);
@@ -181,6 +185,7 @@ impl Guard {
         new: bool,
         outcome: &mut Outcome,
     ) {
+        let before = self.calm.back().unwrap_or(&self.never_calm);
         let Some(alarm) = &mut self.alarm else {
             return;
         };
@@ -218,8 +223,8 @@ impl Guard {
         let most = holders
             .iter()
             .copied()
-            .max_by_key(|process| self.calm.gain(process));
-        let taken = most.map_or(0, |most| self.calm.gain(most));
+            .max_by_key(|process| before.gain(process));
+        let taken = most.map_or(0, |most| before.gain(most));
         if let Some(most) = most {
             holders.sort_by_key(|process| process.pid != most.pid);
         }
@@ -231,7 +236,7 @@ impl Guard {
                 Number(table.limit)
             );
             outcome.notice = Some(match most {
-                Some(most) if taken >= self.calm.unseen_gain(processes, table.open) => {
+                Some(most) if taken >= before.unseen_gain(processes, table.open) => {
                     let name = name(system, most);
                     notice(
                         &format!("{} {name}", percent(table.open, table.limit) / 20),
@@ -247,13 +252,9 @@ impl Guard {
             });
         }
         for process in holders.into_iter().take(HOLDERS) {
-            outcome.lines.push(describe(
-                system,
-                process,
-                processes,
-                &self.calm,
-                &self.calm_clock,
-            ));
+            outcome
+                .lines
+                .push(describe(system, process, processes, before));
         }
         let hidden = processes
             .iter()
@@ -279,6 +280,7 @@ impl Guard {
         let (Some(end), Some(alarm)) = (self.settings.end.of(table.limit), &mut self.alarm) else {
             return;
         };
+        let before = self.calm.back().unwrap_or(&self.never_calm);
         let patience = patience(table, self.speed);
         let force = patience < LEAST_PATIENCE
             || alarm
@@ -295,7 +297,12 @@ impl Guard {
         });
         let line = line_of(self.pid, processes);
         let least = self.settings.least.of(table.limit);
-        while expected >= end {
+        let goal = if force && patience < HURRY {
+            self.settings.warn.of(table.limit)
+        } else {
+            end
+        };
+        while expected >= goal {
             let done: HashSet<Target> = alarm
                 .asked
                 .iter()
@@ -303,7 +310,7 @@ impl Guard {
                 .chain(alarm.refused.iter().copied())
                 .collect();
             let never = &self.settings.never;
-            let chosen = choose(processes, &self.calm, least, &done, &mut |process| {
+            let chosen = choose(processes, before, least, &done, &mut |process| {
                 protection(process, &line, never, system).is_none()
             });
             if chosen.is_empty() {
@@ -320,9 +327,7 @@ impl Guard {
                 "nothing to end: no program that may be ended took {} files",
                 Number(least)
             );
-            let most = processes
-                .iter()
-                .max_by_key(|process| self.calm.gain(process));
+            let most = processes.iter().max_by_key(|process| before.gain(process));
             if let Some(most) = most
                 && let Some(reason) = protection(most, &line, &self.settings.never, system)
             {
@@ -569,7 +574,6 @@ fn describe(
     process: &Process,
     processes: &[Process],
     calm: &Calm,
-    since: &str,
 ) -> String {
     let details = system.details(process.pid);
     let mut text = format!(
@@ -579,8 +583,8 @@ fn describe(
         name(system, process)
     );
     let gain = calm.gain(process);
-    if !since.is_empty() && gain > 0 {
-        _ = write!(text, ", {} more than at {since}", Number(gain));
+    if !calm.clock.is_empty() && gain > 0 {
+        _ = write!(text, ", {} more than at {}", Number(gain), calm.clock);
     }
     if let Some(parent) = processes.iter().find(|other| other.pid == process.parent) {
         _ = write!(text, ", started by {} {}", parent.pid, name(system, parent));

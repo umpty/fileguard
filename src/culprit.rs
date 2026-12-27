@@ -29,16 +29,19 @@ impl fmt::Display for Reason {
     }
 }
 
-/// How many files each process had when all was calm.
+/// How many files each process had at a time when all was calm.
 #[derive(Clone, Debug, Default)]
 pub struct Calm {
     files: HashMap<Target, u64>,
     unseen: u64,
+    /// The time of day it was, for people.
+    pub clock: String,
 }
 
 impl Calm {
-    pub fn of(processes: &[Process], open: u64) -> Self {
+    pub fn of(processes: &[Process], open: u64, clock: &str) -> Self {
         Self {
+            clock: clock.into(),
             unseen: unseen(processes, open),
             files: processes
                 .iter()
@@ -221,7 +224,7 @@ mod tests {
 
     #[test]
     fn the_one_that_grew_is_chosen_and_not_the_largest() {
-        let calm = Calm::of(&[process(10, 60_000), process(11, 10)], 0);
+        let calm = Calm::of(&[process(10, 60_000), process(11, 10)], 0, "14:02");
         let now = [process(10, 61_000), process(11, 40_000), process(12, 9000)];
         assert_eq!(pick(&now, &calm, 5000, &[]), [11]);
         assert_eq!(pick(&now, &calm, 5000, &[now[1].target().unwrap()]), [12]);
@@ -231,7 +234,7 @@ mod tests {
 
     #[test]
     fn a_new_program_with_an_old_id_took_all_it_has() {
-        let calm = Calm::of(&[process(10, 60_000)], 0);
+        let calm = Calm::of(&[process(10, 60_000)], 0, "14:02");
         let mut other = process(10, 50_000);
         other.version = Some(99);
         assert_eq!(calm.gain(&other), 50_000);
@@ -251,6 +254,11 @@ mod tests {
         let done: Vec<Target> = now[..14].iter().filter_map(Process::target).collect();
         assert_eq!(pick(&now, &Calm::default(), 10_000, &done), [34]);
         assert_eq!(pick(&now, &Calm::default(), 14_000, &[]), [0; 0]);
+        let mut kernel = now.clone();
+        for process in &mut kernel {
+            process.group = 1;
+        }
+        assert_eq!(pick(&kernel, &Calm::default(), 10_000, &[]), [0; 0]);
         let chosen = choose(
             &now,
             &Calm::default(),

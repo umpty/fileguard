@@ -99,6 +99,33 @@ fn says_it_again_when_it_grows_and_less_often_when_it_does_not() {
 }
 
 #[test]
+fn a_slow_leak_is_not_taken_for_normal() {
+    let mut run = Run::new("end = 40%", vec![process(10, 100), process(11, 100)]);
+    for minute in 0..45 {
+        run.system.set(10, 100 + minute * 400);
+        run.looks(240, 250);
+    }
+    assert_eq!(run.lines, [] as [String; 0]);
+    run.system.set(11, 9000);
+    run.system.set(10, 33_000);
+    run.look(1000);
+    assert_eq!(run.signals(), [(10, Signal::Ask)]);
+
+    let mut run = Run::new("end = 40%", vec![process(10, 18_000), process(11, 100)]);
+    for _ in 0..8 {
+        run.looks(4, 150_000);
+    }
+    run.system.set(10, 25_000);
+    run.system.set(11, 17_000);
+    run.look(1000);
+    assert_eq!(
+        run.signals(),
+        [(11, Signal::Ask)],
+        "it was that large all the time"
+    );
+}
+
+#[test]
 fn does_not_flutter_around_the_limit() {
     let mut run = Run::new("", vec![process(10, 100)]);
     for _ in 0..50 {
@@ -191,6 +218,29 @@ fn ends_no_more_than_needed() {
 }
 
 #[test]
+fn ends_all_that_fill_the_table_when_there_is_no_time() {
+    let some = (10..15).map(|pid| process(pid, 100)).collect();
+    let mut run = Run::new("end = 40%", some);
+    for pid in 10..14 {
+        run.system.set(pid, 24_900);
+    }
+    run.look(200);
+    let forced: Vec<i32> = run.signals().iter().map(|(pid, _)| *pid).collect();
+    assert_eq!(forced, [10, 11, 12, 13]);
+}
+
+#[test]
+fn spares_the_others_when_there_is_time() {
+    let mut run = Run::new("end = 40%", vec![process(10, 100), process(11, 100)]);
+    run.system.manners.insert(10, Manner::IgnoresAsking);
+    run.system.set(10, 25_000);
+    run.system.set(11, 22_000);
+    run.look(1000);
+    run.looks(600, 20);
+    assert_eq!(run.signals(), [(10, Signal::Ask), (10, Signal::Force)]);
+}
+
+#[test]
 fn files_that_are_shared_do_not_count_as_freed() {
     let mut family: Vec<Process> = (10..14).map(|pid| process(pid, 0)).collect();
     family[0].files = Some(100);
@@ -200,7 +250,7 @@ fn files_that_are_shared_do_not_count_as_freed() {
         run.system.shared.insert(pid, 45_000);
     }
     run.system.base = 45_000;
-    run.look(200);
+    run.look(1000);
     let mut asked: Vec<i32> = run.signals().iter().map(|(pid, _)| *pid).collect();
     asked.sort_unstable();
     assert_eq!(asked, [10, 11, 12, 13]);
@@ -222,9 +272,7 @@ fn one_that_does_not_die_does_not_stop_the_guard() {
 
 #[test]
 fn one_that_comes_back_is_ended_each_time() {
-    let mut run = Run::new("end = 40%", vec![process(10, 100)]);
-    run.system.set(9, 30_000);
-    run.look(60_000);
+    let mut run = Run::new("end = 40%", vec![process(9, 19_000)]);
     for pid in 20..25 {
         let mut again = process(pid, 45_000);
         again.command = "loop".into();
@@ -278,6 +326,27 @@ fn says_so_when_nothing_may_be_ended() {
         run.said("10 program10 took the most, and it is on the list"),
         1
     );
+}
+
+#[test]
+fn what_is_exiting_already_is_not_signalled() {
+    let mut run = Run::new("end = 40%", vec![process(10, 100)]);
+    run.system.set(10, 50_000);
+    run.system.running[0].exiting = true;
+    run.looks(100, 20);
+    assert_eq!(run.signals(), []);
+}
+
+#[test]
+fn what_was_asked_counts_with_the_files_it_has_by_now() {
+    let mut run = Run::new("end = 40%", vec![process(10, 100), process(11, 100)]);
+    run.system.manners.insert(10, Manner::IgnoresAsking);
+    run.system.set(10, 34_000);
+    run.system.set(11, 8000);
+    run.look(1000);
+    run.system.set(10, 50_000);
+    run.look(1000);
+    assert!(run.signals().iter().all(|(pid, _)| *pid == 10));
 }
 
 #[test]
