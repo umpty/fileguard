@@ -11,8 +11,9 @@ use std::time::{Duration, Instant};
 use thiserror::Error;
 
 use crate::app::{self, IDENTIFIER as LABEL};
-use crate::kernel::holder;
+use crate::kernel::{Mac, holder};
 use crate::settings::EXAMPLE;
+use crate::system::{Signal, System};
 use crate::text::clean;
 
 const LONGEST: Duration = Duration::from_secs(20);
@@ -195,8 +196,33 @@ impl Place {
             }
             _ => {}
         }
+        self.stop_notices();
+        if let Some(copy) = &self.copy {
+            match fs::remove_file(copy) {
+                Err(cause) if cause.kind() != io::ErrorKind::NotFound => {
+                    return Err(problem(copy, cause));
+                }
+                _ => {}
+            }
+        }
         app::remove(&self.application).map_err(|cause| problem(&self.application, cause))?;
         Ok(was)
+    }
+
+    /// Ends what still waits for the answer of the user to the question of macOS.
+    fn stop_notices(&self) {
+        let program = app::program(&self.application);
+        let (Ok(program), Ok(mut mac)) = (fs::canonicalize(program), Mac::new()) else {
+            return;
+        };
+        for process in mac.processes() {
+            if mac.path(process.pid).as_deref() == Some(&program)
+                && let Some(target) = process.target()
+            {
+                // When it just ended by itself there is nothing left to do.
+                _ = mac.signal(target, Signal::Ask);
+            }
+        }
     }
 
     /// Stops the service and waits until it is gone. Tells whether it was there.

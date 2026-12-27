@@ -139,6 +139,9 @@ mod tests {
         }
         let mut system = Fake::default();
         assert_eq!(label(&mut system, &process(10, 1)), "program10");
+        system.gone.insert(10);
+        assert_eq!(label(&mut system, &process(10, 1)), "program10");
+        system.gone.clear();
         system
             .paths
             .insert(10, "/Applications/Viewer.app/Contents/MacOS/plugin".into());

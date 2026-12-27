@@ -1,6 +1,6 @@
 //! A system in memory, for tests of what the guard decides.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::PathBuf;
 
@@ -24,7 +24,10 @@ pub(crate) struct Fake {
     pub(crate) paths: HashMap<i32, PathBuf>,
     pub(crate) responsible: HashMap<i32, i32>,
     pub(crate) manners: HashMap<i32, Manner>,
+    /// How many files of a process others hold too.
     pub(crate) shared: HashMap<i32, u64>,
+    /// Processes whose program is no longer on disk.
+    pub(crate) gone: HashSet<i32>,
     pub(crate) signals: Vec<(i32, Signal)>,
 }
 
@@ -81,7 +84,11 @@ impl System for Fake {
     }
 
     fn path(&mut self, pid: i32) -> Option<PathBuf> {
-        self.paths.get(&pid).cloned()
+        if self.gone.contains(&pid) {
+            return None;
+        }
+        let usual = || format!("/opt/program{pid}").into();
+        Some(self.paths.get(&pid).cloned().unwrap_or_else(usual))
     }
 
     fn responsible(&mut self, pid: i32) -> i32 {
@@ -96,6 +103,10 @@ impl System for Fake {
         let files = self.running.iter().find(|process| process.pid == pid);
         files.and_then(|process| process.files).unwrap_or(0)
             - self.shared.get(&pid).copied().unwrap_or(0)
+    }
+
+    fn shares(&mut self, one: i32, other: i32) -> bool {
+        self.shared.contains_key(&one) && self.shared.contains_key(&other)
     }
 
     fn signal(&mut self, target: Target, signal: Signal) -> Result<(), Refusal> {

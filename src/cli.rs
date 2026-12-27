@@ -12,16 +12,17 @@ use serde::Serialize;
 
 use crate::app;
 use crate::banner::{self, Shown};
-use crate::culprit::is_listed;
+use crate::culprit::Known;
 use crate::journal::{Journal, Log};
 use crate::kernel::{self, Mac, effective_user};
 use crate::list::list;
+use crate::never::Never;
 use crate::notice::{FORBIDDEN, UNDECIDED, Way, introduce, objection};
 use crate::service::{Place, has_administrator};
-use crate::settings::{End, Limit, Problem as Wrong, Read, Settings, Warn};
+use crate::settings::{Choice, End, Limits, Loaded, Options, Problem as Wrong};
 use crate::system::{System, Table};
 use crate::text::{Number, clean, length, many, percent};
-use crate::watch::{self, Order, watch};
+use crate::watch::{self, Order, Using, watch};
 
 const NAME: &str = "fileguard";
 const TOP: usize = 20;
@@ -59,26 +60,31 @@ than the number of files that are open. Sockets, pipes and the like count too.
 
 const WATCH_HELP: &str = "\
 A limit is a share of all files that the system can have open, such as 20%, or
-a number of files. For --warn, auto is 20%, and at least 12,000 files or half of
-all, because a small Mac has fewer. An option wins over the settings file.
+a number of files. What auto means depends on the Mac: for --warn 20%, and at
+least 12,000 files or half of all; for --least 5%, and at least 4,000 files or
+10% of all; for --end a third of the way from --warn to a full table. --end has
+to be at least twice --least above --warn. An option wins over the settings file.
 
-Without --log it writes to this terminal and stops when the settings are wrong.
-With --log, as fileguard on uses it, it then goes on with the defaults and ends
-nothing, and it starts again by itself when the settings or the program change.
+Changed settings are used within a few seconds. Without --log it writes to this
+terminal and does not start with wrong settings. With --log, as fileguard on uses
+it, it then warns and ends nothing.
 
-A program that has to end gets SIGTERM, and SIGKILL when it is still there after
-half of the time in which the table would be full, at most ten seconds. These
-are never ended: programs of the system, fileguard itself, the terminal it runs
-in, and what never names.";
+One culprit is ended at a time: what took the most files in the last hour. It
+gets SIGTERM, and SIGKILL when it is still there after half of the time in which
+the table would be full, at most ten seconds. These are never ended: programs of
+the system, fileguard itself, the terminal it runs in, what never names, and
+what cannot be identified.";
 
 const STATUS_HELP: &str = "\
 --json prints one document:
   running         whether the guard is running
   pid             its process, or null
   open, limit     the table of open files of the whole system
-  warn, end       the limits as numbers of files. end is null when it is off
+  warn, end       the limits as numbers of files, as the running guard uses them.
+                  end is null when it is off
   least           what a program must have taken to be ended
   never           each entry with the number of running processes it means
+  unidentified    processes whose file is gone. They are never ended either
   settings, log   the files it uses
   problems        what is wrong, empty when all is well";
 
@@ -153,13 +159,13 @@ struct ListArguments {
 struct WatchArguments {
     /// Warn from this many open files, or auto [default: auto]
     #[arg(long, value_name = "LIMIT")]
-    warn: Option<Warn>,
-    /// End a program from this many open files, or off [default: off]
+    warn: Option<Choice>,
+    /// End a program from this many open files, auto or off [default: off]
     #[arg(long, value_name = "LIMIT")]
     end: Option<End>,
-    /// Leave a program alone that took fewer files [default: 5%]
+    /// Leave a program alone that took fewer files, or auto [default: auto]
     #[arg(long, value_name = "LIMIT")]
-    least: Option<Limit>,
+    least: Option<Choice>,
     /// Never end this program, application or path. Can be given more than once
     #[arg(long, value_name = "NAME", action = ArgAction::Append)]
     never: Vec<String>,
@@ -191,6 +197,7 @@ struct Status {
     end: Option<u64>,
     least: u64,
     never: Vec<Entry>,
+    unidentified: usize,
     settings: String,
     log: String,
     problems: Vec<String>,
@@ -302,58 +309,51 @@ fn start_watch(arguments: &WatchArguments) -> Result<u8, Failure> {
     };
     let shown = clean(&source.to_string_lossy());
     let table = read_table()?;
-    let mut read = Read::file(&source);
-    arguments.apply(&mut read.settings);
-    let read = read.checked(table);
-    if let (Some(problem), None) = (&read.problem, &arguments.log) {
+    let options = Options {
+        warn: arguments.warn,
+        end: arguments.end,
+        least: arguments.least,
+        notify: arguments.notify.clone(),
+        never: arguments.never.clone(),
+    };
+    let home = home();
+    let mut loaded = Loaded::from(&source, &options, table, home.as_deref());
+    if let (Some(problem), None) = (&loaded.problem, &arguments.log) {
         return Err(match problem {
-            Wrong::Limits(_) => problem.to_string().into(),
+            Wrong::Limits(_) | Wrong::Never(_) => problem.to_string().into(),
             _ => format!("{shown}: {problem}").into(),
         });
     }
-    let settings = match read.problem {
-        Some(_) => read.safe(),
-        None => read.settings,
-    };
     let journal = match &arguments.log {
         Some(log) => Journal::Log(Log::open(log)?),
         None => Journal::Output(io::stdout()),
     };
     let application = place().ok().map(|place| place.application);
-    let mut unknown = read.unknown;
     if let (Some(application), Some(_)) = (&application, &arguments.log)
         && application.exists()
         && let Err(error) = app::make(application, &std::env::current_exe()?)
     {
-        unknown.push(format!("notifications come from another program: {error}"));
+        let remark = format!("notifications come from another program: {error}");
+        loaded.remarks.push(remark);
     }
     let signal = watch(
         Order {
-            settings,
+            loaded,
             source,
-            unknown,
+            options,
+            home,
             application,
-            problem: read.problem,
-            shown: arguments
-                .log
-                .as_ref()
-                .map(|log| log.with_file_name("shown")),
+            log: arguments.log.clone(),
         },
         journal,
     )?;
     Ok(128 + signal)
 }
 
-impl WatchArguments {
-    fn apply(&self, settings: &mut Settings) {
-        settings.warn = self.warn.unwrap_or(settings.warn);
-        settings.end = self.end.unwrap_or(settings.end);
-        settings.least = self.least.unwrap_or(settings.least);
-        if let Some(notify) = &self.notify {
-            settings.notify = notify.clone();
-        }
-        settings.never.extend(self.never.iter().cloned());
-    }
+/// Where the links of this user are. The administrator has none.
+fn home() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    home.filter(|home| effective_user() != 0 && home.is_absolute())
 }
 
 fn turn_on(arguments: &SwitchArguments) -> Result<u8, Failure> {
@@ -380,16 +380,22 @@ fn turn_on(arguments: &SwitchArguments) -> Result<u8, Failure> {
         )?;
     }
     let pid = place.turn_on(&program)?;
-    let settings_now = Read::file(&place.settings).settings;
-    if settings_now.notify == Way::Screen && app::is_ready(&place.application) {
-        let table = read_table()?;
-        let from = Number(settings_now.warn.of(table.limit));
+    let table = read_table()?;
+    let loaded = Loaded::from(
+        &place.settings,
+        &Options::default(),
+        table,
+        home().as_deref(),
+    );
+    let shows = loaded.settings.notify == Way::Screen;
+    if shows && app::is_ready(&place.application) {
+        let from = Number(loaded.settings.limits(table.limit).warn);
         let text = format!("It warns from {from} open files.");
         if let Err(error) = introduce(&place.application, "The guard is on", &text) {
             writeln!(io::stderr(), "{NAME}: no notification now: {error}")?;
         }
     }
-    let asks = if settings_now.notify == Way::Screen {
+    let asks = if shows {
         "macOS asks once whether fileguard may show notifications\n"
     } else {
         ""
@@ -403,8 +409,12 @@ fn turn_off(arguments: &SwitchArguments) -> Result<u8, Failure> {
         let agent = clean(&place.agent.to_string_lossy());
         return print(
             format!(
-                "would stop the guard\nwould remove {agent}\nwould remove {}\n",
-                clean(&place.application.to_string_lossy())
+                "would stop the guard\nwould remove {agent}\nwould remove {}\n{}",
+                clean(&place.application.to_string_lossy()),
+                place.copy.as_ref().map_or_else(String::new, |copy| format!(
+                    "would remove {}\n",
+                    clean(&copy.to_string_lossy())
+                ))
             )
             .as_bytes(),
         );
@@ -433,30 +443,54 @@ fn show_status(json: bool) -> Result<u8, Failure> {
     if pid.is_none() {
         problems.push("the guard is off: fileguard on starts it".into());
     }
-    let read = Read::file(&place.settings).checked(table);
-    problems.extend(read.unknown.iter().cloned());
-    let settings = match &read.problem {
-        Some(problem) => {
-            problems.push(format!("the settings are wrong and not used: {problem}"));
-            read.safe()
-        }
-        None => read.settings,
-    };
-    if settings.notify == Way::Screen
-        && pid.is_some()
-        && let Some(objection) = objection(&place.application)
-    {
-        problems.push(objection.into());
+    let loaded = Loaded::from(
+        &place.settings,
+        &Options::default(),
+        table,
+        home().as_deref(),
+    );
+    match &loaded.problem {
+        Some(problem) => problems.push(format!(
+            "the settings are wrong, so nothing is ended: {problem}"
+        )),
+        None => problems.extend(loaded.remarks.iter().cloned()),
     }
+    let Limits { warn, end, least } = loaded.settings.limits(table.limit);
+    let written = Using {
+        pid: pid.unwrap_or(0),
+        warn,
+        end,
+        least,
+        never: loaded.settings.never.clone(),
+    };
+    let using = pid.and_then(|pid| Using::read(&place.log, pid));
+    if pid.is_some() {
+        match &using {
+            None => problems.push("it cannot be told which settings the guard uses".into()),
+            Some(using) if *using != written && loaded.problem.is_none() => {
+                problems.push("the guard does not use the changed settings yet".into());
+            }
+            Some(_) => {}
+        }
+        if loaded.settings.notify == Way::Screen
+            && let Some(objection) = objection(&place.application)
+        {
+            problems.push(objection.into());
+        }
+    }
+    let using = using.unwrap_or(written);
+    let never = Never::new(&using.never, home().as_deref());
+    let (never, unidentified) = meant(&mut mac, &using.never, &never);
     let status = Status {
         running: pid.is_some(),
         pid,
         open: table.open,
         limit: table.limit,
-        warn: settings.warn.of(table.limit),
-        end: settings.end.of(table.limit),
-        least: settings.least.of(table.limit),
-        never: meant(&mut mac, &settings.never),
+        warn: using.warn,
+        end: using.end,
+        least: using.least,
+        never,
+        unidentified,
         settings: place.settings.to_string_lossy().into_owned(),
         log: place.log.to_string_lossy().into_owned(),
         problems,
@@ -469,24 +503,26 @@ fn show_status(json: bool) -> Result<u8, Failure> {
     Ok(u8::from(!status.problems.is_empty()))
 }
 
-fn meant(mac: &mut Mac, never: &[String]) -> Vec<Entry> {
-    if never.is_empty() {
-        return Vec::new();
+/// How many processes each entry means now, and how many of this user have no file any more.
+fn meant(mac: &mut Mac, entries: &[String], never: &Never) -> (Vec<Entry>, usize) {
+    let mut counts = vec![0; entries.len()];
+    let mut unidentified = 0;
+    let mut known = Known::default();
+    for process in mac.processes() {
+        let listed = known.listed(&process, never, mac);
+        if listed.is_empty() && process.files.is_some() && mac.path(process.pid).is_none() {
+            unidentified += 1;
+        }
+        for index in listed {
+            counts[index] += 1;
+        }
     }
-    let processes = mac.processes();
-    never
-        .iter()
-        .map(|entry| Entry {
-            entry: entry.clone(),
-            processes: processes
-                .iter()
-                .filter(|process| {
-                    let path = mac.path(process.pid);
-                    is_listed(std::slice::from_ref(entry), process, path.as_deref(), mac)
-                })
-                .count(),
-        })
-        .collect()
+    let entries = entries.iter().zip(counts);
+    let entries = entries.map(|(entry, processes)| Entry {
+        entry: entry.clone(),
+        processes,
+    });
+    (entries.collect(), unidentified)
 }
 
 impl Status {
@@ -515,6 +551,13 @@ at least     {}
                 "never ends   {}, {} now",
                 clean(&entry.entry),
                 many(length(entry.processes), "process", "processes")
+            );
+        }
+        if self.unidentified > 0 {
+            _ = writeln!(
+                out,
+                "never ends   {} without a file any more",
+                many(length(self.unidentified), "process", "processes")
             );
         }
         _ = writeln!(

@@ -1,8 +1,8 @@
 //! Notifications. Showing one starts a program, which can take long or fail, so it happens in a
 //! thread of its own and the guard never waits for it.
 
-use std::io::{self, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
@@ -10,6 +10,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::app;
+use crate::journal::replace;
 
 /// The exit code of `fileguard notice` when the user turned notifications off.
 pub const FORBIDDEN: u8 = 4;
@@ -97,6 +98,7 @@ impl Way {
 
 #[derive(Default)]
 struct Slot {
+    way: Way,
     next: Option<Notice>,
     over: [bool; 2],
     failed: Option<String>,
@@ -119,12 +121,14 @@ impl Notices {
         application: Option<PathBuf>,
         memory: Option<PathBuf>,
     ) -> io::Result<Self> {
-        let show = move |notice: &Notice| way.show(notice, application.as_deref());
-        Self::with(show, memory, APART)
+        let show = move |way: &Way, notice: &Notice| way.show(notice, application.as_deref());
+        let notices = Self::with(show, memory, APART)?;
+        notices.set(way);
+        Ok(notices)
     }
 
     fn with(
-        show: impl Fn(&Notice) -> io::Result<()> + Send + 'static,
+        show: impl Fn(&Way, &Notice) -> io::Result<()> + Send + 'static,
         memory: Option<PathBuf>,
         apart: Duration,
     ) -> io::Result<Self> {
@@ -141,13 +145,19 @@ impl Notices {
                         continue;
                     }
                     last = Some(Instant::now());
-                    let result = show(&notice).and_then(|()| memory.remember(notice));
+                    let way = open(&theirs.0).way.clone();
+                    let result = show(&way, &notice).and_then(|()| memory.remember(notice));
                     if let Err(error) = result {
                         open(&theirs.0).failed = Some(error.to_string());
                     }
                 }
             })?;
         Ok(Self { slot })
+    }
+
+    /// Shows the next ones in another way.
+    pub fn set(&self, way: Way) {
+        open(&self.slot.0).way = way;
     }
 
     pub fn send(&self, notice: Notice) {
@@ -231,24 +241,10 @@ impl Memory {
 
     fn write(&self) -> io::Result<()> {
         match &self.file {
-            Some(file) => write_private(file, &serde_json::to_vec(&self.keys)?),
+            Some(file) => replace(file, &serde_json::to_vec(&self.keys)?),
             None => Ok(()),
         }
     }
-}
-
-/// Puts a new file in place in one step, so that a guard that is killed leaves no half of it.
-fn write_private(file: &Path, content: &[u8]) -> io::Result<()> {
-    let new = file.with_extension("new");
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&new)?
-        .write_all(content)?;
-    std::fs::rename(new, file)
 }
 
 fn screen_user() -> u32 {
@@ -352,7 +348,9 @@ mod tests {
 
     fn recorder(memory: Option<PathBuf>, apart: Duration) -> (Notices, Receiver<String>) {
         let (sender, shown) = channel();
-        let show = move |notice: &Notice| sender.send(notice.key.clone()).map_err(io::Error::other);
+        let show = move |_: &Way, notice: &Notice| {
+            sender.send(notice.key.clone()).map_err(io::Error::other)
+        };
         (Notices::with(show, memory, apart).unwrap(), shown)
     }
 
@@ -360,7 +358,7 @@ mod tests {
     fn never_waits_and_keeps_only_the_newest() {
         let (shown, seen) = channel();
         let (go, gate) = channel::<()>();
-        let show = move |notice: &Notice| {
+        let show = move |_: &Way, notice: &Notice| {
             shown.send(notice.key.clone()).unwrap();
             gate.recv().map_err(io::Error::other)
         };

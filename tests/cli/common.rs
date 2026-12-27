@@ -24,6 +24,14 @@ pub(crate) fn open_now() -> u64 {
     json["open"].as_u64().unwrap()
 }
 
+/// Whether a process has at least this many files open.
+pub(crate) fn holds(pid: u32, files: u64) -> bool {
+    let output = fileguard(&["--json", "--all"]);
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let mut processes = json["processes"].as_array().unwrap().iter();
+    processes.any(|process| process["pid"] == pid && process["files"].as_u64() >= Some(files))
+}
+
 pub(crate) fn wait_for(what: &str, mut condition: impl FnMut() -> bool) {
     let start = Instant::now();
     while !condition() {
@@ -37,6 +45,13 @@ pub(crate) struct Running(Child, Option<PathBuf>);
 
 impl Drop for Running {
     fn drop(&mut self) {
+        if self.1.is_some() {
+            let group = format!("-{}", self.pid());
+            let kill = Command::new("/bin/kill")
+                .args(["-9", "--", &group])
+                .output();
+            assert!(kill.is_ok());
+        }
         _ = self.0.kill();
         _ = self.0.wait();
         if let Some(program) = &self.1 {
@@ -48,6 +63,11 @@ impl Drop for Running {
 impl Running {
     pub(crate) fn pid(&self) -> u32 {
         self.0.id()
+    }
+
+    /// The file of the program that runs.
+    pub(crate) fn file(&self) -> &Path {
+        self.1.as_deref().unwrap()
     }
 
     pub(crate) fn is_gone(&mut self) -> bool {

@@ -126,6 +126,20 @@ impl Log {
     }
 }
 
+/// Puts a new file in place in one step, so that a guard that is killed leaves no half of it.
+pub fn replace(file: &Path, content: &[u8]) -> io::Result<()> {
+    let new = file.with_extension("new");
+    OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&new)?
+        .write_all(content)?;
+    std::fs::rename(new, file)
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;

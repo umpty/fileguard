@@ -30,7 +30,7 @@ rustc --edition 2024 -O -o "$work/runaway" "$here/runaway.rs"
 ulimit -n 8000
 for _ in 1 2 3 4 5; do
   open=$("$guard" list --json --top 0 | perl -ne '/"open":(\d+)/ and print $1')
-  "$guard" watch --notify off --settings "$work/none" --log "$work/fast.log" --warn $((open + 3000)) --end $((open + 3000)) --least 1000 &
+  "$guard" watch --notify off --settings "$work/none" --log "$work/fast.log" --warn $((open + 1000)) --end $((open + 3000)) --least 1000 &
   watching=$!
   sleep 1.5
   RUNAWAY="6000" "$work/runaway" > /dev/null &

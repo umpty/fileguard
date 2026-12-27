@@ -31,7 +31,7 @@ Searched for on the web, on GitHub, in Homebrew and on crates.io on 2026-12-27. 
 
 1. It works while the table is full: it opens nothing, starts nothing and still counts, writes its log and ends the culprit. `live/full.sh` proves it.
 2. It names the program that took the files, not the one that has most: a virtual machine that always has 60,000 is not blamed for the 100,000 that a script opened just now.
-3. It ends nothing unless asked to, and then asks the program first for as long as there is time.
+3. It ends nothing unless asked to, and then only what surely took the files, one at a time and after asking it. This part is marked as new in the README until it has proven itself.
 
 ## Stack
 
@@ -53,7 +53,7 @@ Rust, by step 3 of [stack.md](https://github.com/umpty/handbook/blob/main/stack.
 
 ## Updates
 
-Homebrew or the umpty installer, and the same command again. A running guard notices that its program or its settings changed and starts again in the same process. The guard of the administrator runs a copy that only the administrator can change, so it is renewed with `sudo fileguard on`. Settings are read by name, and an unknown one is reported and skipped.
+Homebrew or the umpty installer, and the same command again. A running guard takes over changed settings in place, and starts again in the same process when its program was replaced, once all is calm. The guard of the administrator runs a copy that only the administrator can change, so it is renewed with `sudo fileguard on`. Settings are read by name. An unknown one is reported and skipped, and while programs are ended it turns that off.
 
 ## Budgets
 
@@ -64,13 +64,13 @@ Homebrew or the umpty installer, and the same command again. A running guard not
 | From crossing the limit to the culprit being gone, in a full table | under 0.5 s | `live/measure.sh` |
 | Start, `--version` | under 50 ms | `live/measure.sh` |
 
-Measured on a busy Apple M4 Max with macOS 27.2: 0.33 s of processor time in 31 minutes, which is 0.02% of a core, 2 MB of memory and 4 open files, all of it flat, also for a guard that was above its first limit for the whole time. The tests with a full table passed on macOS 15, 26 and 27. In a full table on a worker of GitHub with macOS 26: from the last look before the limit to the culprit being gone 0.08 to 0.1 s.
+Measured on a busy Apple M4 Max with macOS 27.2: 0.1 s of processor time in eight minutes, which is 0.02% of a core, 2.8 MB of memory and 4 open files. An earlier version was watched for 31 minutes and all of it stayed flat, also for a guard that was above its first limit for the whole time. The tests with a full table passed on macOS 15, 26 and 27. In a full table on a worker of GitHub with macOS 26: from the last look before the limit to the culprit being gone 0.08 to 0.1 s.
 
 ## Entry points
 
 | Input | Defended against |
 |---|---|
-| Arguments and the settings file | Parsed into types. Limits that can never be reached or are in the wrong order are refused. A file over 256 KB is not read. A guard whose settings are wrong only warns |
+| Arguments and the settings file | Parsed into types. Limits that can never be reached or are in the wrong order are refused. A file over 256 KB is not read. A guard whose settings are wrong only warns, also when they were changed while it runs, and an unknown name counts as wrong while programs are ended |
 | Names, paths and directories of processes | Control characters, line breaks and characters that cannot be seen are written out as codes, in the list, the log and every message. JSON holds the exact text. The title and the text of a notification are arguments of a program, never part of a script |
 | A process that ends while it is looked at | A signal carries the version of the process and the kernel checks it, so a new program with an old id is never hit. Where the system lacks that call, the version is compared right before |
 | A program that calls itself `loginwindow` | What belongs to the system is decided by its user and its path, not by its name |
@@ -81,13 +81,17 @@ Out of scope: a program that fills the table on purpose and hides from the guard
 
 ## Choices
 
-- **Who took it.** While all is calm, the guard notes every ten minutes how many files each process has, and keeps that for an hour. In an emergency it goes by what each one took since the oldest note, so a slow leak is seen, and a program that always has many files is not blamed.
+- **When in doubt it warns.** A program that cannot be identified, a list with a mistake, a table without notes of who had how many files: in each case nothing is ended.
+- **Who took it.** The guard notes at its start and every ten minutes how many files each process has, also during an alarm, and keeps that for an hour. It goes by what each one took since the oldest note, so a leak within the hour is seen, and a program that always has many files is not blamed. Only a table that is nine tenths full is worse than a wrong guess: then the largest goes.
+- **One at a time.** The next culprit is chosen when the last one is gone and its files are closed, or when it could not be ended for two seconds. Every one is asked first and has its own time. Several culprits can fill the table meanwhile, and the guard works in a full one.
+- **The list holds.** It knows a program by every path it had while it ran, follows links in the usual directories and in those on the list, and never forgets a target of a link while it runs. A program that comes on the list after it was asked is not forced.
 - **How often it looks.** Pipes can be opened at 2 million files a second in a test, ordinary files at 150,000 to 300,000. The guard sleeps for as long as the free part of the table takes at the first speed, between 20 ms and 250 ms.
 - **How long it waits after asking.** Half of the time that is left at the present speed, and at most ten seconds.
-- **Files that are shared.** Processes that were forked can hold the same file, and it closes with the last of them. A sample of 64 files tells how many would really close, and the guard goes on until that is enough.
+- **Files that are shared.** Processes that were forked can hold the same file, and it closes with the last of them. The guard compares a sample of 64 files with those of relatives. A family with the same files goes together or, when one of it is on the list, not at all.
 - **Virtual machines.** The process of a virtual machine is in `/System`, but it is a program of the user, and one of the likely culprits. It is ended like any other, which is like pulling its plug.
 - **Notifications** come from a small application that `fileguard on` makes on the Mac itself, from a copy of the program and the mark, with a signature that has no name. macOS shows the name and the mark of an application only, and nothing here needs a certificate for that. Without that application they come from Script Editor. While macOS waits for the answer whether fileguard may show anything it reports the same as after a refusal, so nothing is shown then, and `fileguard status` and the log say so.
 - **The log** is cut in place, because a second file cannot be opened in an emergency.
+- **The distance.** `end` has to be twice `least` above `warn`, or an ordinary program that starts would be a culprit right after the warning.
 - **`warn = auto`.** A small Mac can have 30,720 files open, and an ordinary day takes a third of that. A flat 20% would warn there all the time.
 
 ## Deviations

@@ -52,6 +52,11 @@ grep -q 'watches as process' "$HOME/Library/Logs/fileguard/guard.log"
 
 check sudo "$guard"
 sudo test ! -e "/Library/LaunchDaemons/$label.plist"
+sudo test ! -e "/$own/fileguard"
+if pgrep -fl 'fileguard notice'; then
+  echo "::error::a notification still waits after off"
+  exit 1
+fi
 
 # As Homebrew does it: a link to a directory with the version in its name, and the old one is removed.
 mkdir "$work/1" "$work/2"
@@ -64,11 +69,13 @@ cp "$work/1/fileguard" "$work/2/fileguard"
 ln -sfn 2/fileguard "$guard"
 rm -r "$work/1"
 printf 'notify = off\nwarn = 11,111\n' > "$HOME/$own/settings"
+log=$HOME/Library/Logs/fileguard/guard.log
 for _ in {1..150}; do
-  if grep -q 'warn at 11,111' "$HOME/Library/Logs/fileguard/guard.log"; then break; fi
+  if grep -q 'changed: warn at 11,111' "$log" && lsof -a -p "$first" -d txt | grep -q "$work/2/fileguard"; then break; fi
   sleep 0.2
 done
-grep -q 'warn at 11,111' "$HOME/Library/Logs/fileguard/guard.log"
+grep -q 'changed: warn at 11,111' "$log"
+"$guard" status
 test "$(process "$guard")" = "$first"
 lsof -a -p "$first" -d txt | grep -q "$work/2/fileguard"
 echo "ok   takes over a new version and new settings in the same process"

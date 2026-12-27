@@ -22,7 +22,7 @@ brew install umpty/tap/fileguard
 curl -fsSL https://raw.githubusercontent.com/umpty/install/main/install.sh | sh -s -- fileguard
 ```
 
-A guard that is running notices the new version within ten seconds and goes on with it. That of the administrator is a copy of its own: run `sudo fileguard on` again after an update.
+A guard that is running notices the new version within a few seconds, or after an alarm, and goes on with it. That of the administrator is a copy of its own: run `sudo fileguard on` again after an update.
 
 ## Usage
 
@@ -51,27 +51,32 @@ fileguard status
 fileguard off
 ```
 
-macOS asks once whether fileguard may show notifications. It then warns when a fifth of the table is used, and writes to `~/Library/Logs/fileguard/guard.log` who holds the files, since when, which program started it and in which directory it runs. It ends nothing until you ask for that. `fileguard status` names what is wrong, such as settings that are not understood or notifications that macOS does not show.
+macOS asks once whether fileguard may show notifications. It then warns when a fifth of the table is used, and writes to `~/Library/Logs/fileguard/guard.log` who holds the files, since when, which program started it and in which directory it runs. It ends nothing. `fileguard status` names what is wrong, such as settings that are not understood or notifications that macOS does not show.
 
-The guard itself uses about 2 MB of memory and 0.02% of a processor core.
+The guard itself uses less than 3 MB of memory and 0.02% of a processor core.
 
 `fileguard watch` guards in the terminal instead. `fileguard help <command>` describes every option, the JSON output and the exit codes. `fileguard completions <shell>` prints a completion script and `fileguard man` the manual page.
 
 ### Ending the program
 
-Ending a program can cost work, so it is off by default. To turn it on, change one line in the settings:
+Off by default, and new: it has been tested in full tables, but not yet for long on many Macs. Ending a program can cost work. First put on the list what may never be ended, then turn it on in the settings:
 
 ```
-end = 40%
+never = postgres
+never = Docker
+end = auto
 ```
 
-When 40% of the table is used, the program that took the most files in the last hour gets the request to end (SIGTERM). When it is still there after half of the time in which the table would be full at the present speed, and at the latest after ten seconds, it is ended by force (SIGKILL). When the table fills within two seconds, everything that took enough is ended, and when it is nearly full already, without asking first. When no single program took enough, but the processes of one command did together, they are all ended.
+When that limit is reached, fileguard looks for the program that took the most files in the last hour, and since it was started when that is shorter. A program that always has many is not blamed. When nobody took enough it ends nothing and says so. Only when the table is nine tenths full it takes the largest.
+
+It deals with one culprit at a time. That gets the request to end (SIGTERM). When it is still there after half of the time in which the table would be full at the present speed, and at the latest after ten seconds, it is ended by force (SIGKILL). Then fileguard looks again. Processes that share the very same files are one culprit, and so are many small ones of one command that took them together.
 
 These are never ended:
 
+- what you put on the list with `never`
 - processes of the system, and everything in `/System` and `/usr/libexec`, except virtual machines
 - fileguard itself, and the shell and the terminal that it runs in
-- what you put on the list with `never`
+- a program that cannot be identified, for example because its file was removed while it runs
 
 A virtual machine, such as the one of Docker, keeps the files of a shared directory open that were looked at inside. It can hold very many without a bug in any program, and ending it stops every container in it. The warning says so beforehand. `never = Docker` keeps it, and everything else of Docker, from being ended.
 
@@ -81,21 +86,21 @@ A guard of your own sees your own programs. The others are only counted together
 
 ## Configuration
 
-`fileguard on` makes `~/Library/Application Support/fileguard/settings` with the defaults. A change is picked up within ten seconds. When something in it is wrong, the guard goes on with the settings it had, and says so.
+`fileguard on` makes `~/Library/Application Support/fileguard/settings` with the defaults. A change is used within a few seconds, also while there is an alarm. `fileguard status` shows what the running guard uses. When something in the file is wrong, nothing is ended until that is repaired, and a notification says so.
 
 ```
 warn = auto
 end = off
-least = 5%
+least = auto
 notify = on
 never = postgres
 never = Docker
 never = /usr/local/bin
 ```
 
-- `warn` and `end` are a share of the table, such as `20%`, or a number of files. `warn = auto` is 20%, and on a small Mac at least 12,000 files or half of the table.
-- `least` is what a program must have taken in the last hour to be ended.
-- `never` is the name of a program or an application, or a path with everything below it. Upper and lower case are the same. `fileguard status` shows how many running processes each one means.
+- `warn` and `end` are a share of the table, such as `20%`, or a number of files. `warn = auto` is 20%, and on a small Mac at least 12,000 files or half of the table. `end = auto` is a third of the way from there to a full table.
+- `least` is what a program must have taken in the last hour to be ended. `auto` is 5%, and up to 10% on a small Mac. `end` has to be at least twice that above `warn`.
+- `never` is the name of a program or an application, or a full path with everything below it. Links are followed: a directory such as `/usr/local/bin` means the programs that its links lead to. Upper and lower case are the same. `fileguard status` shows how many running processes each entry means now.
 - `notify` is `on`, `off`, or the full path of a program that gets the title and the text as its two arguments.
 
 The files of fileguard are in the XDG directories instead when `XDG_CONFIG_HOME` or `XDG_STATE_HOME` is set. The log starts to drop its oldest half at 1 MB.
