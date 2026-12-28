@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Fills the table of open files of the whole system. Only for a machine that may break.
 # full.sh [directory for the logs [scenario...]]
+#
+# The software of a worker of GitHub breaks when the table is full for more than a few seconds, and
+# the job then hangs without a log. So the scenario limit, which keeps it full, only runs by name.
 set -euo pipefail
 set -m
 
@@ -40,7 +43,7 @@ if [ "${1:-}" != --scenario ]; then
   logs=$(cd "$logs" && pwd)
   if [ $# -gt 0 ]; then shift; fi
   if [ $# -eq 0 ]; then
-    set -- limit full listed together waiting deaf herd fork again other administrator user
+    set -- full listed together waiting deaf herd fork again other administrator user
   fi
   sudo sysctl "kern.maxfiles=${LIMIT:-100000}" "kern.maxfilesperproc=65536" kern.num_files
   if [ -z "${TOOLS:-}" ]; then
@@ -227,7 +230,7 @@ case $scenario in
     innocent=$taken
     rest 1
     take kept 60000 0 2
-    rest 4
+    rest 2
     if kill -0 "$innocent" && kill -0 "$taken"; then
       ok "ends nobody instead of the one on the list"
     else
