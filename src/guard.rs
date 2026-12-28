@@ -71,6 +71,7 @@ struct Alarm {
     repeat: Duration,
     above_end: bool,
     scanned_at: Duration,
+    scanned_open: u64,
     below_since: Option<Duration>,
     asked: Vec<Asked>,
     /// When programs went that were ended, and how many files the system still has to close.
@@ -199,11 +200,18 @@ impl Guard {
             || (above_end && !alarm.above_end)
             || table.open >= alarm.reported + table.limit / 20
             || now.saturating_sub(alarm.reported_at) >= alarm.repeat;
-        let busy = !alarm.asked.is_empty() || self.speed >= 1.0;
-        let act = above_end
-            && (busy || now.saturating_sub(alarm.scanned_at) >= LOOK_AGAIN || !alarm.above_end);
+        // Looking at the table costs nothing, looking at all processes does.
+        let is_growing = if alarm.nobody {
+            table.open >= alarm.scanned_open + table.limit / 100
+        } else {
+            self.speed >= 1.0
+        };
+        let is_due = now.saturating_sub(alarm.scanned_at) >= LOOK_AGAIN;
+        let act =
+            above_end && (!alarm.asked.is_empty() || is_growing || is_due || !alarm.above_end);
         if report || act {
             alarm.scanned_at = now;
+            alarm.scanned_open = table.open;
             let processes = system.processes();
             let moment = Moment { now, table, limits };
             if report {
@@ -459,6 +467,7 @@ impl Alarm {
             repeat: FIRST_REPEAT,
             above_end: false,
             scanned_at: now,
+            scanned_open: 0,
             below_since: None,
             asked: Vec::new(),
             closing: Vec::new(),

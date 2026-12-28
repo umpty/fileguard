@@ -4,8 +4,6 @@
 
 Watches how many files a Mac has open, and warns or ends the program that is about to use them all up.
 
-Not released yet.
-
 macOS has one table for the open files of all programs together, sockets and pipes included. When a runaway program fills it, nothing can be opened any more: no program starts, system services crash, and often only a forced restart helps. Afterwards nobody can tell which program it was, because the tools that would tell need to open files themselves. fileguard has everything open that it needs before that happens.
 
 It has nothing to do with viruses, permissions or the content of files.
@@ -53,7 +51,7 @@ fileguard off
 
 macOS asks once whether fileguard may show notifications. It then warns when a fifth of the table is used, and writes to `~/Library/Logs/fileguard/guard.log` who holds the files, since when, which program started it and in which directory it runs. It ends nothing. `fileguard status` names what is wrong, such as settings that are not understood or notifications that macOS does not show.
 
-The guard itself uses less than 3 MB of memory and 0.02% of a processor core.
+The guard itself uses about 3 MB of memory and 0.02% of a processor core.
 
 `fileguard watch` guards in the terminal instead. `fileguard help <command>` describes every option, the JSON output and the exit codes. `fileguard completions <shell>` prints a completion script and `fileguard man` the manual page.
 
@@ -69,7 +67,9 @@ end = auto
 
 When that limit is reached, fileguard looks for the program that took the most files in the last hour, and since it was started when that is shorter. A program that always has many is not blamed.
 
-When it is not sure who that is, nothing is ended. That is so when the one that took the most is on your list, belongs to the system or to another user, cannot be identified, or does not end when it is told to. Then the log and a notification name it as far as macOS allows, and no other program pays for it, also not in a full table. When nine tenths are used, one more warning comes with a sound.
+When it is not sure who that is, nothing is ended. That is so when the one that took the most is on your list, belongs to the system or to another user, cannot be identified, or does not end when it is told to. Then the log and a notification name it as far as macOS allows. That holds in a full table too, so the table can stay full until you end something yourself. When nine tenths are used, one more warning comes with a sound.
+
+What a program took is counted for each process, and not yet for all processes of an application together. So when an application on your list took many files with several processes, another program can still be ended that took more than each single one of them.
 
 It deals with one culprit at a time. That gets the request to end (SIGTERM). When it is still there after half of the time in which the table would be full at the present speed, and at the latest after ten seconds, it is ended by force (SIGKILL). Then fileguard looks again. Processes that share the very same files are one culprit, and so are many small ones of one command that took them together.
 

@@ -29,6 +29,8 @@ pub(crate) struct Fake {
     /// Processes whose program is no longer on disk.
     pub(crate) gone: HashSet<i32>,
     pub(crate) signals: Vec<(i32, Signal)>,
+    /// How often all processes were looked at.
+    pub(crate) scans: usize,
 }
 
 pub(crate) fn process(pid: i32, files: u64) -> Process {
@@ -80,6 +82,7 @@ impl System for Fake {
     }
 
     fn processes(&mut self) -> Vec<Process> {
+        self.scans += 1;
         self.running.clone()
     }
 
