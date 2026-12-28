@@ -21,7 +21,7 @@ case "$1" in
       index=$((index + 1))
     done
     shift
-    "$@" > /dev/null 2>&1 &
+    env -u XDG_CONFIG_HOME -u XDG_STATE_HOME HOME="$here" FILEGUARD_TEST="$PPID" "$@" > /dev/null 2>&1 &
     echo $! > "$here/pid"
     ;;
   print) kill -0 "$(cat "$here/pid")" 2> /dev/null ;;

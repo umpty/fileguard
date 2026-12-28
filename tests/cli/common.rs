@@ -10,8 +10,50 @@ use std::time::{Duration, Instant};
 pub(crate) const PROGRAM: &str = env!("CARGO_BIN_EXE_fileguard");
 const PATIENCE: Duration = Duration::from_secs(120);
 
+/// The program with a home directory of its own, so that a test never changes the real one.
+pub(crate) fn program_at(home: &Path) -> Command {
+    let mut program = Command::new(PROGRAM);
+    program
+        .env("HOME", home)
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_STATE_HOME")
+        .env("FILEGUARD_TEST", std::process::id().to_string());
+    program
+}
+
+const ALLOW: &str = "FILEGUARD_TESTS_MAY_END";
+
+/// A guard that ends programs could end one of yours when a test goes wrong.
+pub(crate) fn may_end(is_virtual: bool, allowed: Option<&str>) -> Result<(), String> {
+    if is_virtual || allowed == Some("1") {
+        return Ok(());
+    }
+    Err(format!(
+        "this test starts a guard that ends programs, so it only runs in a virtual Mac, or anywhere with {ALLOW}=1"
+    ))
+}
+
+fn is_virtual() -> bool {
+    let output = Command::new("/usr/sbin/sysctl")
+        .args(["-n", "kern.hv_vmm_present"])
+        .output();
+    output.is_ok_and(|output| output.stdout.trim_ascii() == b"1")
+}
+
+/// Whether these options or settings turn ending on.
+pub(crate) fn turns_ending_on(settings: &str, arguments: &[&str]) -> bool {
+    let is_set = |line: &str| {
+        line.split_once('=')
+            .is_some_and(|(name, value)| name.trim() == "end" && value.trim() != "off")
+    };
+    settings.lines().any(is_set) || arguments.iter().any(|word| word.starts_with("--end"))
+}
+
 pub(crate) fn fileguard(arguments: &[&str]) -> Output {
-    Command::new(PROGRAM).args(arguments).output().unwrap()
+    program_at(Path::new(env!("CARGO_TARGET_TMPDIR")))
+        .args(arguments)
+        .output()
+        .unwrap()
 }
 
 pub(crate) fn text(bytes: &[u8]) -> String {
@@ -97,11 +139,22 @@ pub(crate) struct Watch {
 impl Watch {
     /// Notifications go to a stand-in next to the settings, never to the screen.
     pub(crate) fn start(settings: &Path, arguments: &[&str]) -> Self {
+        let text = std::fs::read_to_string(settings).unwrap_or_default();
+        if turns_ending_on(&text, arguments) {
+            let allowed = std::env::var(ALLOW).ok();
+            may_end(is_virtual(), allowed.as_deref()).unwrap();
+        }
+        const {
+            assert!(
+                cfg!(debug_assertions),
+                "only a build for tests stops with its test"
+            );
+        };
         let stand_in = settings.with_file_name("stand-in");
         let script = "#!/bin/sh\necho \"$1 / $2\" >> \"$0.said\"\n";
         std::fs::write(&stand_in, script).unwrap();
         std::fs::set_permissions(&stand_in, Permissions::from_mode(0o755)).unwrap();
-        let mut child = Command::new(PROGRAM)
+        let mut child = program_at(settings.parent().unwrap())
             .args(["watch", "--notify"])
             .arg(&stand_in)
             .arg("--settings")
@@ -155,6 +208,7 @@ pub(crate) fn runaway(name: &str, before: &str, files: &str) -> Running {
         .arg(&own)
         .args(["--exact", "open_files", "--ignored"])
         .env("RUNAWAY", files)
+        .env("RUNAWAY_PARENT", std::process::id().to_string())
         .stdout(Stdio::null())
         .process_group(0)
         .spawn()

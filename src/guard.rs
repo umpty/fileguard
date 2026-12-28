@@ -4,7 +4,7 @@ use std::collections::{HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::time::Duration;
 
-use crate::culprit::{Calm, Known, Reason, Scene, Verdict, choose, line_of, unseen};
+use crate::culprit::{Calm, Kept, Known, Reason, Scene, Verdict, choose, line_of, listed, unseen};
 use crate::never::Never;
 use crate::notice::{About, Notice};
 use crate::program::{is_virtual_machine, label};
@@ -378,11 +378,20 @@ impl Guard {
             }
             reason.is_none()
         });
+        let listed = if never.is_empty() {
+            None
+        } else {
+            listed(processes, before, system, |process, system| {
+                known.listed(process, never, system)
+            })
+        };
+        let unseen_gain = before.unseen_gain(processes, table.open);
+        let kept = unseen_gain.max(listed.as_ref().map_or(0, |unit| unit.taken));
         let is_kept = |process: &Process| known.protection(process, &line, never, system).is_some();
-        alarm.reconsider(processes, before, table, is_kept, outcome);
+        alarm.reconsider(processes, before, kept, is_kept, outcome);
         alarm.force(system, now, patience(table, self.speed), outcome);
 
-        let expected = alarm.expected(now, table, before.unseen_gain(processes, table.open));
+        let expected = alarm.expected(now, table, unseen_gain);
         if expected < end {
             alarm.nobody = false;
             return;
@@ -402,6 +411,7 @@ impl Guard {
             before,
             least: limits.least,
             done: &done,
+            listed,
         };
         let verdict = choose(&scene, system, &mut |process, system| {
             known.protection(process, &line, never, system)
@@ -585,11 +595,12 @@ impl Alarm {
 
     /// Uses no force when one that may not be ended, or cannot be seen, clearly took more in the
     /// meantime: then the first one is not the culprit any more. Another culprit changes nothing.
+    /// `kept` is what is known already of those, together.
     fn reconsider(
         &mut self,
         processes: &[Process],
         before: &Calm,
-        table: Table,
+        kept: u64,
         mut is_kept: impl FnMut(&Process) -> bool,
         outcome: &mut Outcome,
     ) {
@@ -601,7 +612,7 @@ impl Alarm {
         let asked: u64 = processes.iter().filter(is_asked).map(gain).sum();
         let clearly = asked + asked / 10;
         let others = processes.iter().filter(|process| !is_asked(process));
-        if before.unseen_gain(processes, table.open) <= clearly
+        if kept <= clearly
             && !others
                 .filter(|process| gain(process) > clearly)
                 .any(&mut is_kept)
@@ -705,9 +716,16 @@ fn explain(
 ) -> (String, String) {
     let clock = &before.clock;
     match verdict {
-        Verdict::Kept(process, reason) => {
+        Verdict::Kept(kept) => {
+            let Kept {
+                process, reason, ..
+            } = kept;
             let name = label(system, process);
-            let taken = Number(before.gain(process));
+            let taken = Number(kept.taken);
+            let with = match kept.others {
+                0 => String::new(),
+                others => format!(" and {}", many(length(others), "other", "others")),
+            };
             let text = match reason {
                 Reason::Listed => "It is on your list of programs that are never ended.",
                 Reason::Ending => "It does not end.",
@@ -715,7 +733,7 @@ fn explain(
             };
             (
                 format!(
-                    "{} {name} took the most, {taken} files since {clock}, and {reason}",
+                    "{} {name}{with} took the most, {taken} files since {clock}, and {reason}",
                     process.pid
                 ),
                 format!("{name} took {taken}. {text}"),

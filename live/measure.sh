@@ -2,6 +2,11 @@
 # Measures the budgets of docs/brief.md with limits that are given to the guard. Opens 6,000 files.
 set -euo pipefail
 
+if [ "$(sysctl -n kern.hv_vmm_present)" != 1 ]; then
+  echo "measure.sh starts a guard that ends programs, so it only runs in a virtual Mac" >&2
+  exit 1
+fi
+
 here=$(cd "$(dirname "$0")" && pwd)
 guard=$here/../target/release/fileguard
 work=$(mktemp -d)

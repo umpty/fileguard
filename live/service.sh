@@ -35,7 +35,7 @@ check() {
   "$@" off --dry-run
   "$@" off
   "$@" status && return 1
-  "$@" off | grep -q 'off already'
+  "$@" off | grep 'off already' > /dev/null
   echo "ok   on and off"
 }
 
@@ -71,12 +71,12 @@ rm -r "$work/1"
 printf 'notify = off\nwarn = 11,111\n' > "$HOME/$own/settings"
 log=$HOME/Library/Logs/fileguard/guard.log
 for _ in {1..150}; do
-  if grep -q 'changed: warn at 11,111' "$log" && lsof -a -p "$first" -d txt | grep -q "$work/2/fileguard"; then break; fi
+  if grep -q 'changed: warn at 11,111' "$log" && lsof -a -p "$first" -d txt | grep "$work/2/fileguard" > /dev/null; then break; fi
   sleep 0.2
 done
 grep -q 'changed: warn at 11,111' "$log"
 "$guard" status
 test "$(process "$guard")" = "$first"
-lsof -a -p "$first" -d txt | grep -q "$work/2/fileguard"
+lsof -a -p "$first" -d txt | grep "$work/2/fileguard" > /dev/null
 echo "ok   takes over a new version and new settings in the same process"
 "$guard" off

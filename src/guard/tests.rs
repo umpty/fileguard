@@ -632,6 +632,49 @@ fn no_force_when_another_one_took_more_meanwhile() {
 }
 
 #[test]
+fn a_listed_program_counts_with_all_its_processes() {
+    let settings = "end = 40%\nnever = Docker";
+    let many = || {
+        let mut all: Vec<Process> = (20..25).map(|pid| process(pid, 100)).collect();
+        all.extend([process(9, 12_000), process(10, 100)]);
+        let mut run = Run::new(settings, all);
+        for pid in 20..25 {
+            let path = format!("/Applications/Docker.app/Contents/MacOS/part{pid}");
+            run.system.paths.insert(pid, path.into());
+        }
+        run
+    };
+    let mut run = many();
+    for pid in 20..25 {
+        run.system.set(pid, 6100);
+    }
+    run.system.set(10, 7600);
+    run.looks(100, 20);
+    assert_eq!(run.signals(), []);
+    assert_eq!(
+        run.said("20 part20 (Docker) and 4 others took the most, 30,000 files since 14:02, and it is on the list"),
+        1,
+        "{:?}",
+        run.lines
+    );
+
+    run.system.set(10, 31_000);
+    run.looks(100, 20);
+    assert_eq!(run.signals(), [(10, Signal::Ask)]);
+
+    let mut run = many();
+    run.system.manners.insert(10, Manner::IgnoresAsking);
+    run.system.set(10, 28_000);
+    run.look(1000);
+    assert_eq!(run.signals(), [(10, Signal::Ask)]);
+    for pid in 20..25 {
+        run.system.set(pid, 6500);
+    }
+    run.looks(1000, 20);
+    assert_eq!(run.signals(), [(10, Signal::Ask)], "no force");
+}
+
+#[test]
 fn two_culprits_that_overtake_each_other_are_ended_one_by_one() {
     let mut run = Run::new("end = 40%", vec![process(10, 100), process(11, 100)]);
     for pid in [10, 11] {
@@ -681,6 +724,28 @@ fn looks_once_a_second_when_nothing_may_be_ended_and_at_once_when_it_grows() {
     run.system.set(11, 26_000);
     run.look(20);
     assert_eq!(run.system.scans, before + 1, "fast growth is seen at once");
+    assert_eq!(run.signals(), [(11, Signal::Ask)]);
+}
+
+/// Between two looks at all processes, one that grows by a hundredth of the table starts another.
+#[test]
+fn growth_of_one_hundredth_is_looked_at_at_once_when_nothing_may_be_ended() {
+    let all = vec![process(10, 100), process(11, 100)];
+    let mut run = Run::new("end = 40%\nnever = program10", all);
+    run.system.set(10, 45_000);
+    run.look(1000);
+    assert_eq!(run.said("nothing is ended: "), 1);
+    let before = run.system.scans;
+    run.system.set(11, 1099);
+    run.look(20);
+    assert_eq!(run.system.scans, before, "less than a hundredth");
+    run.system.set(11, 1100);
+    run.look(20);
+    assert_eq!(run.system.scans, before + 1, "a hundredth");
+    run.look(20);
+    assert_eq!(run.system.scans, before + 1);
+    run.system.set(11, 47_000);
+    run.look(20);
     assert_eq!(run.signals(), [(11, Signal::Ask)]);
 }
 
