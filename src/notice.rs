@@ -22,6 +22,9 @@ const APART: Duration = Duration::from_secs(10);
 const SCRIPT: &str = "on run argv
 display notification (item 2 of argv) with title (item 1 of argv)
 end run";
+const LOUD_SCRIPT: &str = "on run argv
+display notification (item 2 of argv) with title (item 1 of argv) sound name \"Sosumi\"
+end run";
 
 /// What a notification is about. The same one is not shown twice until that is over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +40,8 @@ pub struct Notice {
     pub key: String,
     pub title: String,
     pub text: String,
+    /// With a sound, because there is hardly any time left.
+    pub loud: bool,
 }
 
 /// Where notifications go.
@@ -78,7 +83,11 @@ impl Way {
                 let (me, screen) = (crate::kernel::effective_user(), screen_user());
                 if let Some(application) = application.filter(|path| app::is_ready(path)) {
                     let mut own = as_screen_user(&app::program(application), me, screen)?;
-                    own.args(["notice", "--wait", "10"]).args(words);
+                    own.args(["notice", "--wait", "10"]);
+                    if notice.loud {
+                        own.arg("--loud");
+                    }
+                    own.args(words);
                     match run(&mut own, LONGEST) {
                         Ok(status) if status.success() => return Ok(()),
                         Ok(status) if status.code() == Some(FORBIDDEN.into()) => {
@@ -90,7 +99,8 @@ impl Way {
                     }
                 }
                 let mut script = as_screen_user(Path::new("/usr/bin/osascript"), me, screen)?;
-                finish(script.args(["-e", SCRIPT, "--"]).args(words), LONGEST)
+                let text = if notice.loud { LOUD_SCRIPT } else { SCRIPT };
+                finish(script.args(["-e", text, "--"]).args(words), LONGEST)
             }
         }
     }
@@ -99,12 +109,14 @@ impl Way {
 #[derive(Default)]
 struct Slot {
     way: Way,
-    next: Option<Notice>,
+    /// One place for each subject, so that one never replaces the other.
+    next: [Option<Notice>; 2],
     over: [bool; 2],
     failed: Option<String>,
 }
 
-/// Hands notices to the thread that shows them. A newer one replaces one that still waits.
+/// Hands notices to the thread that shows them. A newer one replaces one about the same subject
+/// that still waits.
 pub struct Notices {
     slot: Arc<(Mutex<Slot>, Condvar)>,
 }
@@ -138,13 +150,13 @@ impl Notices {
             .name("notices".into())
             .spawn(move || {
                 let mut memory = Memory::read(memory);
-                let mut last: Option<Instant> = None;
+                let mut earliest = [Instant::now(); 2];
                 loop {
-                    let notice = next(&theirs, &mut memory, last.map(|last| last + apart));
+                    let notice = next(&theirs, &mut memory, earliest);
                     if memory.knows(&notice) {
                         continue;
                     }
-                    last = Some(Instant::now());
+                    earliest[notice.about as usize] = Instant::now() + apart;
                     let way = open(&theirs.0).way.clone();
                     let result = show(&way, &notice).and_then(|()| memory.remember(notice));
                     if let Err(error) = result {
@@ -161,7 +173,8 @@ impl Notices {
     }
 
     pub fn send(&self, notice: Notice) {
-        open(&self.slot.0).next = Some(notice);
+        let about = notice.about as usize;
+        open(&self.slot.0).next[about] = Some(notice);
         self.slot.1.notify_one();
     }
 
@@ -178,8 +191,8 @@ impl Notices {
     }
 }
 
-/// Waits for the next notice, and not less than until `earliest`.
-fn next(shared: &(Mutex<Slot>, Condvar), memory: &mut Memory, earliest: Option<Instant>) -> Notice {
+/// Waits for the next notice, and for each subject not less than until its earliest moment.
+fn next(shared: &(Mutex<Slot>, Condvar), memory: &mut Memory, earliest: [Instant; 2]) -> Notice {
     let (slot, changed) = shared;
     let mut held = open(slot);
     loop {
@@ -188,21 +201,26 @@ fn next(shared: &(Mutex<Slot>, Condvar), memory: &mut Memory, earliest: Option<I
                 memory.forget(about);
             }
         }
-        let wait = earliest.map_or(Duration::ZERO, |earliest| {
-            earliest.saturating_duration_since(Instant::now())
-        });
-        if held.next.is_none() {
-            held = changed.wait(held).unwrap_or_else(PoisonError::into_inner);
-        } else if wait.is_zero() {
-            if let Some(notice) = held.next.take() {
-                return notice;
+        let now = Instant::now();
+        let mut wait: Option<Duration> = None;
+        for (place, earliest) in held.next.iter_mut().zip(earliest) {
+            if place.is_some() {
+                let left = earliest.saturating_duration_since(now);
+                if left.is_zero()
+                    && let Some(notice) = place.take()
+                {
+                    return notice;
+                }
+                wait = Some(wait.map_or(left, |wait| wait.min(left)));
             }
-        } else {
-            held = changed
-                .wait_timeout(held, wait)
-                .unwrap_or_else(PoisonError::into_inner)
-                .0;
         }
+        held = match wait {
+            None => changed.wait(held).unwrap_or_else(PoisonError::into_inner),
+            Some(wait) => {
+                let result = changed.wait_timeout(held, wait);
+                result.unwrap_or_else(PoisonError::into_inner).0
+            }
+        };
     }
 }
 
@@ -339,6 +357,7 @@ mod tests {
             key: key.into(),
             title: format!("title {key}"),
             text: "text".into(),
+            loud: false,
         }
     }
 
@@ -410,12 +429,38 @@ mod tests {
     }
 
     #[test]
+    fn one_subject_never_replaces_the_other() {
+        let (go, gate) = channel::<()>();
+        let (sender, shown) = channel();
+        let show = move |_: &Way, notice: &Notice| {
+            sender.send(notice.key.clone()).unwrap();
+            gate.recv().map_err(io::Error::other)
+        };
+        let notices = Notices::with(show, None, Duration::ZERO).unwrap();
+        notices.send(table("first"));
+        assert_eq!(shown.recv().unwrap(), "first");
+        notices.send(notice(About::Settings, "line 1"));
+        notices.send(table("second"));
+        notices.send(table("third"));
+        go.send(()).unwrap();
+        assert_eq!(shown.recv().unwrap(), "line 1");
+        go.send(()).unwrap();
+        assert_eq!(shown.recv().unwrap(), "third");
+    }
+
+    #[test]
     fn they_do_not_follow_each_other_closely() {
         let (notices, shown) = recorder(None, Duration::from_secs(3600));
         notices.send(table("first"));
         assert_eq!(shown.recv().unwrap(), "first");
         notices.send(table("second"));
         assert!(shown.recv_timeout(Duration::from_millis(300)).is_err());
+        notices.send(notice(About::Settings, "line 1"));
+        assert_eq!(
+            shown.recv().unwrap(),
+            "line 1",
+            "another subject does not wait"
+        );
     }
 
     #[test]

@@ -106,6 +106,27 @@ expect 'calm again' 'the table is free again'
 grep -q 'Too many open files in system' "$work/full.out" && echo "ok   full: the table was really full" || { echo "::error::full: the table was never full"; status=1; }
 grep -q 'Ended runaway' "$work/stand-in.said" && echo "ok   full: the notification came afterwards" || { echo "::error::full: no notification"; status=1; }
 
+# The culprit is on the list and fills the table. Nobody else pays for it, also not in a full table.
+begin listed --warn 20% --end 40% --least 5% --never kept
+RUNAWAY="6000" "$work/steady" > /dev/null 2>&1 &
+innocent=$!
+rest 1
+RUNAWAY="60000 0 2" "$work/kept" > "$work/listed.out" 2>&1 &
+culprit=$!
+rest 5
+if kill -0 "$innocent" && kill -0 "$culprit"; then
+  echo "ok   listed: ends nobody instead of the one on the list"
+else
+  echo "::error::listed: ended a program that is not the culprit"
+  status=1
+fi
+kill -9 "$culprit" "$innocent"
+pkill -9 -x kept || true
+finish
+expect 'nothing is ended: .* kept took the most' 'names the culprit'
+expect_not 'asked to end|by force' 'ends nothing'
+grep -q 'Too many open files in system' "$work/listed.out" && echo "ok   listed: the table was really full" || { echo "::error::listed: the table was never full"; status=1; }
+
 # The usual limits, against several processes that ignore a polite request.
 begin deaf --warn 20% --end 40% --least 5%
 (
@@ -165,14 +186,18 @@ fi
 
 # A culprit of another user is named as far as possible, and nothing else is ended.
 begin other --warn 20% --end 40% --least 5%
+RUNAWAY="6000" "$work/steady" > /dev/null 2>&1 &
+innocent=$!
+rest 1
 as_root() {
   sudo bash -c "ulimit -n 65536; RUNAWAY='60000 0 1' '$work/runaway' > /dev/null 2>&1 & echo \$! > '$work/other.pid'"
 }
 as_root
 rest 4
 finish
-expect 'nothing to end.*other users took at least' 'says that nothing may be ended, and whose it is'
+expect 'nothing is ended: processes of the system or of other users' 'says that nothing may be ended, and whose it is'
 expect_not 'asked to end|by force' 'ends nothing else'
+kill -9 "$innocent"
 grep -q 'Not by a program of yours' "$work/stand-in.said" && echo "ok   other: says whose it is" || { echo "::error::other: does not say whose it is"; status=1; }
 
 # The administrator sees it, and still ends nothing of the system.

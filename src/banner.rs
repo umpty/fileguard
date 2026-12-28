@@ -18,7 +18,7 @@ const OBJECTIVE_C: &CStr = c"/usr/lib/libobjc.A.dylib";
 const FOUNDATION: &CStr = c"/System/Library/Frameworks/Foundation.framework/Foundation";
 const NOTIFICATIONS: &CStr =
     c"/System/Library/Frameworks/UserNotifications.framework/UserNotifications";
-const ALERTS: u64 = 4;
+const ALERTS_AND_SOUNDS: usize = 4 | 2;
 const WAITING: i32 = -1;
 const UNDECIDED: i32 = 0;
 const DENIED: i32 = 1;
@@ -243,7 +243,7 @@ pub fn is_allowed(patience: Duration) -> io::Result<Shown> {
 }
 
 /// Shows a notification, after asking the user for permission the first time.
-pub fn show(title: &str, text: &str, patience: Duration) -> io::Result<Shown> {
+pub fn show(title: &str, text: &str, loud: bool, patience: Duration) -> io::Result<Shown> {
     let runtime = Runtime::load()?;
     let center = center(&runtime)?;
     let allowed = block(
@@ -265,10 +265,7 @@ pub fn show(title: &str, text: &str, patience: Duration) -> io::Result<Shown> {
         runtime.send(
             center,
             c"requestAuthorizationWithOptions:completionHandler:",
-            [
-                std::ptr::without_provenance(usize::try_from(ALERTS).unwrap_or(0)),
-                allowed,
-            ],
+            [std::ptr::without_provenance(ALERTS_AND_SOUNDS), allowed],
         );
         match wait(&ALLOWED, patience) {
             WAITING => return Ok(Shown::Undecided),
@@ -283,6 +280,11 @@ pub fn show(title: &str, text: &str, patience: Duration) -> io::Result<Shown> {
         let content = runtime.send(content, c"new", []);
         runtime.send(content, c"setTitle:", [title.cast_const()]);
         runtime.send(content, c"setBody:", [text.cast_const()]);
+        if loud {
+            let sound = runtime.class(c"UNNotificationSound")?;
+            let sound = runtime.send(sound, c"defaultSound", []);
+            runtime.send(content, c"setSound:", [sound.cast_const()]);
+        }
         let request = runtime.send(
             request,
             c"requestWithIdentifier:content:trigger:",
@@ -314,7 +316,7 @@ mod tests {
 
     #[test]
     fn outside_the_application_nothing_is_asked() {
-        let error = show("title", "text", Duration::ZERO).unwrap_err();
+        let error = show("title", "text", false, Duration::ZERO).unwrap_err();
         assert!(error.to_string().contains("only works inside"));
         assert_eq!(ALLOWED.load(Ordering::SeqCst), WAITING);
     }

@@ -297,13 +297,7 @@ impl Read {
             "end" => self.settings.end = value.parse()?,
             "least" => self.settings.least = value.parse()?,
             "notify" => self.settings.notify = value.parse()?,
-            "never" if value.contains('/') && !value.starts_with('/') => {
-                return Err(format!(
-                    "{:?} is neither a name nor a full path",
-                    clean(value)
-                ));
-            }
-            "never" => self.settings.never.push(value.to_owned()),
+            "never" => self.settings.never.push(entry(value)?),
             other => self
                 .unknown
                 .push(format!("there is no setting {}", clean(other))),
@@ -332,6 +326,31 @@ impl Read {
             ..Settings::default()
         }
     }
+}
+
+/// Reads one entry of the list. What looks like several, or like the notation of another file, is
+/// refused: it would protect nothing.
+fn entry(text: &str) -> Result<String, String> {
+    let is_quoted = |quote: char| text.starts_with(quote) || text.ends_with(quote);
+    if text.contains(['"', '\u{201c}', '\u{201d}']) || is_quoted('\'') || is_quoted('`') {
+        return Err(format!(
+            "never = {} has quotes: leave them out",
+            clean(text)
+        ));
+    }
+    if text.contains([',', ';']) {
+        return Err(format!(
+            "never = {} has a comma or a semicolon: write one entry a line",
+            clean(text)
+        ));
+    }
+    if text.contains('/') && !text.starts_with('/') {
+        return Err(format!(
+            "never = {} is neither a name nor a full path",
+            clean(text)
+        ));
+    }
+    Ok(text.to_owned())
 }
 
 impl Settings {
@@ -420,7 +439,12 @@ impl Loaded {
         if let Some(notify) = &options.notify {
             settings.notify = notify.clone();
         }
-        settings.never.extend(options.never.iter().cloned());
+        for given in &options.never {
+            match entry(given) {
+                Ok(given) => settings.never.push(given),
+                Err(wrong) => _ = read.problem.get_or_insert(Problem::Never(wrong)),
+            }
+        }
 
         let mut read = read.checked(table);
         let never = Never::new(&read.settings.never, home);
@@ -625,6 +649,13 @@ mod tests {
             ),
             ("never = bin/hold", "neither a name nor a full path"),
             (
+                "never = \"hold\"",
+                "never = \"hold\" has quotes: leave them out",
+            ),
+            ("never = 'hold'", "has quotes"),
+            ("never = Docker, postgres", "write one entry a line"),
+            ("never = Docker;", "write one entry a line"),
+            (
                 "never = /nowhere/hold",
                 "never = /nowhere/hold does not exist",
             ),
@@ -639,7 +670,13 @@ mod tests {
             assert!(off.problem.is_none());
             assert_eq!(off.remarks.len(), 1);
         }
-        let right = load("end = auto\nnever = hold#1\nnever = /usr/bin");
+        let given = Options {
+            never: vec!["a,b".into()],
+            ..Options::default()
+        };
+        let given = Loaded::from(Path::new("/nowhere"), &given, TABLE, None);
+        assert!(matches!(given.problem, Some(Problem::Never(_))));
+        let right = load("end = auto\nnever = hold#1\nnever = Editor's Choice\nnever = /usr/bin");
         assert_ne!(right.settings.end, End::Off);
         assert!(right.problem.is_none());
     }
