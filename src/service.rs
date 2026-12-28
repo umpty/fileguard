@@ -17,7 +17,7 @@ use crate::system::{Signal, System};
 use crate::text::clean;
 
 const LONGEST: Duration = Duration::from_secs(20);
-const A_MOMENT: Duration = Duration::from_secs(1);
+const A_MOMENT: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Error)]
 pub enum Problem {
