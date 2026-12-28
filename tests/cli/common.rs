@@ -10,8 +10,21 @@ use std::time::{Duration, Instant};
 pub(crate) const PROGRAM: &str = env!("CARGO_BIN_EXE_fileguard");
 const PATIENCE: Duration = Duration::from_secs(120);
 
+/// The program with a home directory of its own, so that a test never changes the real one.
+pub(crate) fn program_at(home: &Path) -> Command {
+    let mut program = Command::new(PROGRAM);
+    program
+        .env("HOME", home)
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_STATE_HOME");
+    program
+}
+
 pub(crate) fn fileguard(arguments: &[&str]) -> Output {
-    Command::new(PROGRAM).args(arguments).output().unwrap()
+    program_at(Path::new(env!("CARGO_TARGET_TMPDIR")))
+        .args(arguments)
+        .output()
+        .unwrap()
 }
 
 pub(crate) fn text(bytes: &[u8]) -> String {
@@ -101,7 +114,7 @@ impl Watch {
         let script = "#!/bin/sh\necho \"$1 / $2\" >> \"$0.said\"\n";
         std::fs::write(&stand_in, script).unwrap();
         std::fs::set_permissions(&stand_in, Permissions::from_mode(0o755)).unwrap();
-        let mut child = Command::new(PROGRAM)
+        let mut child = program_at(settings.parent().unwrap())
             .args(["watch", "--notify"])
             .arg(&stand_in)
             .arg("--settings")

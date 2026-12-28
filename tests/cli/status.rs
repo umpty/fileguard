@@ -2,22 +2,16 @@
 //! run dry. `live/service.sh` runs them for real.
 
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
 
 use serde_json::Value;
 
-use crate::common::{PROGRAM, Watch, text};
+use crate::common::{Watch, program_at, text};
 
 const HOME: &str = "Library/Application Support/fileguard";
 
 fn at_home(home: &Path, arguments: &[&str]) -> Output {
-    Command::new(PROGRAM)
-        .args(arguments)
-        .env("HOME", home)
-        .env_remove("XDG_CONFIG_HOME")
-        .env_remove("XDG_STATE_HOME")
-        .output()
-        .unwrap()
+    program_at(home).args(arguments).output().unwrap()
 }
 
 #[test]
