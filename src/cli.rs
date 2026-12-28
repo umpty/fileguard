@@ -83,7 +83,8 @@ const STATUS_HELP: &str = "\
   warn, end       the limits as numbers of files, as the running guard uses them.
                   end is null when it is off
   least           what a program must have taken to be ended
-  never           each entry with the number of running processes it means
+  never           each entry with the number of running processes it means. None
+                  is no problem: the program may start later
   unidentified    processes whose file is gone. They are never ended either
   settings, log   the files it uses
   problems        what is wrong, empty when all is well";

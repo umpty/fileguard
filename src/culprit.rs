@@ -229,6 +229,8 @@ pub(crate) struct Scene<'a> {
     pub(crate) least: u64,
     /// What was signalled already.
     pub(crate) done: &'a HashSet<Target>,
+    /// The entry of the list whose processes took the most together.
+    pub(crate) listed: Option<Unit<'a>>,
 }
 
 /// Who took the most files.
@@ -237,7 +239,7 @@ pub(crate) enum Verdict<'a> {
     /// These, and they may be ended.
     End(Vec<&'a Process>),
     /// This one, and it may not be ended.
-    Kept(&'a Process, Reason),
+    Kept(Kept<'a>),
     /// Processes that this user may not see.
     Hidden(u64),
     /// Many small ones that have nothing to do with each other.
@@ -246,13 +248,69 @@ pub(crate) enum Verdict<'a> {
     Nobody,
 }
 
-/// Processes that took files together: one, a family with the very same files, or the small ones
-/// of a group.
-struct Unit<'a> {
-    taken: u64,
+/// What took the most and is not ended.
+#[derive(Debug)]
+pub(crate) struct Kept<'a> {
+    pub(crate) process: &'a Process,
+    pub(crate) reason: Reason,
+    /// What it took, with the others of its entry on the list.
+    pub(crate) taken: u64,
+    pub(crate) others: usize,
+}
+
+/// Processes that took files together: one, a family with the very same files, the small ones of
+/// a group, or all that one entry of the list means.
+#[derive(Clone, Debug)]
+pub(crate) struct Unit<'a> {
+    pub(crate) taken: u64,
     members: Vec<&'a Process>,
     /// Files that belong to none of the members alone.
     shared: u64,
+}
+
+/// Adds up what the processes of each entry of the list took, and finds the entry with the most.
+/// Files that they share are counted once.
+pub(crate) fn listed<'a, S: System>(
+    processes: &'a [Process],
+    before: &Calm,
+    system: &mut S,
+    mut entries: impl FnMut(&Process, &mut S) -> Vec<usize>,
+) -> Option<Unit<'a>> {
+    let mut found: HashMap<usize, Vec<(u64, u64, &Process)>> = HashMap::new();
+    for process in processes {
+        let gain = before.gain(process);
+        if gain == 0 {
+            continue;
+        }
+        let entries = entries(process, system);
+        if !entries.is_empty() {
+            let own = own_gain(process, gain, system);
+            for entry in entries {
+                found.entry(entry).or_default().push((gain, own, process));
+            }
+        }
+    }
+    let units = found.into_iter().map(|(entry, mut members)| {
+        members.sort_by_key(|(gain, _, process)| (std::cmp::Reverse(*gain), process.pid));
+        let own: u64 = members.iter().map(|(_, own, _)| own).sum();
+        let shared = members.iter().map(|(gain, own, _)| gain - own).max();
+        let shared = shared.unwrap_or(0);
+        let unit = Unit {
+            taken: own + shared,
+            members: members.into_iter().map(|(.., process)| process).collect(),
+            shared,
+        };
+        (entry, unit)
+    });
+    units
+        .max_by_key(|(entry, unit)| (unit.taken, std::cmp::Reverse(*entry)))
+        .map(|(_, unit)| unit)
+}
+
+/// The part of what a process took that belongs to it alone.
+fn own_gain(process: &Process, gain: u64, system: &mut impl System) -> u64 {
+    let files = process.files.unwrap_or(0).max(1);
+    gain.saturating_mul(own(process, system)) / files
 }
 
 /// Finds who took the most files, among all processes and not only those that may be ended. Only
@@ -271,10 +329,11 @@ pub(crate) fn choose<'a, S: System>(
     let hidden = scene
         .before
         .hidden_gain(scene.processes, scene.open, system);
-    let top = units
-        .into_iter()
-        .next()
-        .filter(|unit| unit.taken >= scene.least);
+    let top = units.into_iter().next();
+    let most = top.as_ref().map_or(0, |unit| unit.taken);
+    let listed = scene.listed.clone().filter(|unit| unit.taken >= most);
+    let others = listed.as_ref().map_or(0, |unit| unit.members.len() - 1);
+    let top = listed.or(top).filter(|unit| unit.taken >= scene.least);
     let Some(top) = top else {
         return if hidden >= scene.least && hidden >= scattered {
             Verdict::Hidden(hidden)
@@ -302,7 +361,12 @@ pub(crate) fn choose<'a, S: System>(
             protection(member, system)
         };
         if let Some(reason) = reason {
-            return Verdict::Kept(member, reason);
+            return Verdict::Kept(Kept {
+                process: member,
+                reason,
+                taken: top.taken,
+                others,
+            });
         }
     }
     Verdict::End(top.members)
@@ -316,9 +380,8 @@ fn units<'a, S: System>(scene: &Scene<'a>, system: &mut S) -> (Vec<Unit<'a>>, u6
         .map(|process| (scene.before.gain(process), process))
         .filter(|(gain, _)| *gain > 0)
         .map(|(gain, process)| {
-            let files = process.files.unwrap_or(0).max(1);
-            let own = own(process, system);
-            (gain, gain.saturating_mul(own) / files, process)
+            let own = own_gain(process, gain, system);
+            (gain, own, process)
         })
         .collect();
     ranked.sort_by_key(|(gain, _, process)| (std::cmp::Reverse(*gain), process.pid));
@@ -404,6 +467,9 @@ mod tests {
             before,
             least: 5000,
             done: &HashSet::from([process(98, 1).target().unwrap()]),
+            listed: listed(processes, before, system, |process, _| {
+                (process.pid == 99).then_some(0).into_iter().collect()
+            }),
         };
         let verdict = choose(&scene, system, &mut |process, _| {
             (process.pid == 99).then_some(Reason::Listed)
@@ -413,7 +479,7 @@ mod tests {
                 let pids: Vec<String> = found.iter().map(|one| one.pid.to_string()).collect();
                 format!("end {}", pids.join(" "))
             }
-            Verdict::Kept(process, reason) => format!("{} {reason:?}", process.pid),
+            Verdict::Kept(kept) => format!("{} {:?}", kept.process.pid, kept.reason),
             Verdict::Hidden(files) => format!("hidden {files}"),
             Verdict::Scattered(files) => format!("scattered {files}"),
             Verdict::Nobody => "nobody".into(),
@@ -489,6 +555,29 @@ mod tests {
         let open = 900 + 5900 + 40_000;
         assert_eq!(judge(&now, &none, open, &mut system), "hidden 40900");
         assert_eq!(judge(&now, &none, 900 + 5900, &mut system), "end 11");
+    }
+
+    #[test]
+    fn an_entry_of_the_list_counts_with_all_its_processes() {
+        let calm = Calm::of(&[process(13, 9000)], 0, "14:02", &mut Fake::default());
+        let mut now = herd(10..13, 6000, 10);
+        now.push(process(13, 9500));
+        now.push(process(20, 60_000));
+        let mut system = Fake::of(now.clone());
+        let mut entries = |process: &Process, _: &mut Fake| match process.pid {
+            10..=12 => vec![0, 1],
+            13 => vec![1],
+            _ => Vec::new(),
+        };
+        let unit = listed(&now, &calm, &mut system, &mut entries).unwrap();
+        assert_eq!((unit.taken, unit.members.len()), (18_500, 4));
+        assert_eq!(unit.members[0].pid, 10);
+        for worker in 10..13 {
+            system.shared.insert(worker, 5000);
+        }
+        let unit = listed(&now, &calm, &mut system, &mut entries).unwrap();
+        assert_eq!((unit.taken, unit.shared), (8500, 5000));
+        assert!(listed(&now, &calm, &mut system, |_, _| Vec::new()).is_none());
     }
 
     #[test]

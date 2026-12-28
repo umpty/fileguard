@@ -23,6 +23,8 @@ use crate::text::{Number, clean, length, many, stamp};
 const HOUSEKEEPING: Duration = Duration::from_secs(2);
 /// Files that have to be free before the guard opens one of its own.
 const SPARE: u64 = 500;
+/// After a login the programs on the list still have to start.
+const TIME_TO_LOG_IN: Duration = Duration::from_secs(600);
 
 #[derive(Debug, Error)]
 pub enum Problem {
@@ -92,7 +94,7 @@ pub fn watch(order: Order, journal: Journal) -> Result<u8, Problem> {
             Ok(outcome) => {
                 let wait = outcome.wait;
                 watcher.take(outcome, start.elapsed(), &mut guard)?;
-                watcher.compare(&mut guard, &mut mac)?;
+                watcher.compare(&mut guard, &mut mac, start.elapsed())?;
                 std::thread::sleep(wait);
             }
             Err(error) => {
@@ -111,8 +113,8 @@ struct Watcher {
     notices: Notices,
     /// What waits for room, one for each subject.
     pending: [Option<Notice>; 2],
-    /// Whether the entries of the list still have to be compared with what runs.
-    unlisted: bool,
+    /// When the entries of the list are compared with what runs.
+    compare_at: Option<Duration>,
     own: Own,
     source: PathBuf,
     options: Options,
@@ -127,6 +129,10 @@ impl Watcher {
     fn new(order: &Order, journal: Journal) -> Result<Self, Problem> {
         let shown = order.log.as_ref().map(|log| log.with_file_name("shown"));
         let way = order.loaded.settings.notify.clone();
+        let compare_at = match &journal {
+            Journal::Log(_) => TIME_TO_LOG_IN,
+            Journal::Output(_) => Duration::ZERO,
+        };
         Ok(Self {
             journal,
             lost: 0,
@@ -134,7 +140,7 @@ impl Watcher {
             notices: Notices::start(way, order.application.clone(), shown)
                 .map_err(Problem::Start)?,
             pending: [None, None],
-            unlisted: true,
+            compare_at: Some(compare_at),
             own: Own::new(&order.source),
             source: order.source.clone(),
             options: order.options.clone(),
@@ -228,8 +234,8 @@ impl Watcher {
     }
 
     /// Names once what the list means nothing with, which can be a mistake in a name.
-    fn compare(&mut self, guard: &mut Guard, mac: &mut Mac) -> Result<(), Problem> {
-        if !std::mem::take(&mut self.unlisted) {
+    fn compare(&mut self, guard: &mut Guard, mac: &mut Mac, now: Duration) -> Result<(), Problem> {
+        if self.compare_at.take_if(|at| now >= *at).is_none() {
             return Ok(());
         }
         for entry in guard.idle_entries(mac) {
@@ -297,7 +303,7 @@ impl Watcher {
         self.notices.set(loaded.settings.notify.clone());
         self.tell(&loaded.settings, table)?;
         guard.set(loaded.settings, loaded.never);
-        self.unlisted = true;
+        self.compare_at = Some(Duration::ZERO);
         Ok(())
     }
 

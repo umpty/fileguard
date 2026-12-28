@@ -69,7 +69,7 @@ When that limit is reached, fileguard looks for the program that took the most f
 
 When it is not sure who that is, nothing is ended. That is so when the one that took the most is on your list, belongs to the system or to another user, cannot be identified, or does not end when it is told to. Then the log and a notification name it as far as macOS allows. That holds in a full table too, so the table can stay full until you end something yourself. When nine tenths are used, one more warning comes with a sound.
 
-What a program took is counted for each process, and not yet for all processes of an application together. So when an application on your list took many files with several processes, another program can still be ended that took more than each single one of them.
+For an entry on your list everything counts together that its processes took. So a database with many processes is seen as one, and no smaller program is ended in its place. Other programs count for each process.
 
 It deals with one culprit at a time. That gets the request to end (SIGTERM). When it is still there after half of the time in which the table would be full at the present speed, and at the latest after ten seconds, it is ended by force (SIGKILL). Then fileguard looks again. Processes that share the very same files are one culprit, and so are many small ones of one command that took them together.
 
@@ -102,7 +102,7 @@ never = /usr/local/bin
 
 - `warn` and `end` are a share of the table, such as `20%`, or a number of files. `warn = auto` is 20%, and on a small Mac at least 12,000 files or half of the table. `end = auto` is a third of the way from there to a full table.
 - `least` is what a program must have taken in the last hour to be ended. `auto` is 5%, and up to 10% on a small Mac. `end` has to be at least twice that above `warn`.
-- `never` is the name of a program or an application, or a full path with everything below it. Links are followed: a directory such as `/usr/local/bin` means the programs that its links lead to. Upper and lower case are the same. Write one entry a line, without quotes. `fileguard status` shows how many running processes each entry means now, and with ending on the log names the ones that mean none.
+- `never` is the name of a program or an application, or a full path with everything below it. Links are followed: a directory such as `/usr/local/bin` means the programs that its links lead to. Upper and lower case are the same. Write one entry a line, without quotes. `fileguard status` shows how many running processes each entry means now, and an entry that means none is no failure, because the program may start later. With ending on the log names such entries after a change, and ten minutes after the guard started.
 - `notify` is `on`, `off`, or the full path of a program that gets the title and the text as its two arguments.
 
 The files of fileguard are in the XDG directories instead when `XDG_CONFIG_HOME` or `XDG_STATE_HOME` is set. The log starts to drop its oldest half at 1 MB.

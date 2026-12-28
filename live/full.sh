@@ -127,6 +127,25 @@ expect 'nothing is ended: .* kept took the most' 'names the culprit'
 expect_not 'asked to end|by force' 'ends nothing'
 grep -q 'Too many open files in system' "$work/listed.out" && echo "ok   listed: the table was really full" || { echo "::error::listed: the table was never full"; status=1; }
 
+# The one on the list took the most with several processes, each less than another program.
+begin together --warn 20% --end 40% --least 5% --never kept
+RUNAWAY="14000" "$work/steady" > /dev/null 2>&1 &
+innocent=$!
+rest 1
+RUNAWAY="12000 0 4" "$work/kept" > /dev/null 2>&1 &
+rest 5
+if kill -0 "$innocent"; then
+  echo "ok   together: ends nobody instead of the several on the list"
+else
+  echo "::error::together: ended a program that took less than the one on the list"
+  status=1
+fi
+kill -9 "$innocent" || true
+pkill -9 -x kept || true
+finish
+expect 'nothing is ended: .* kept and 3 others took the most' 'counts them together'
+expect_not 'asked to end|by force' 'ends nothing'
+
 # The table stays above the limit and nothing may be ended. That can last, so it has to cost little.
 begin waiting --warn 20% --end 40% --least 5% --never kept
 RUNAWAY="60000" "$work/kept" > /dev/null 2>&1 &

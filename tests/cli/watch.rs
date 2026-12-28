@@ -212,6 +212,22 @@ fn another_program_does_not_pay_for_one_on_the_list() {
 }
 
 #[test]
+fn an_entry_without_a_program_is_named_after_a_change_and_not_at_a_login() {
+    let _alone = alone();
+    let place = place("end = 90%\nnever = nobody\n");
+    let log = place.log.to_str().unwrap();
+    let read = || std::fs::read_to_string(&place.log).unwrap_or_default();
+    let _watch = Watch::start(&place.settings, &["--log", log]);
+    wait_for("the guard starts", || read().contains("watches as process"));
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert!(!read().contains("means no program"), "{}", read());
+    std::fs::write(&place.settings, "end = 90%\nnever = nobody else\n").unwrap();
+    wait_for("the entry is named", || {
+        read().contains("never = nobody else means no program that runs now")
+    });
+}
+
+#[test]
 fn a_mistake_during_an_alarm_ends_nothing() {
     let _alone = alone();
     let (warn, end) = limits();
