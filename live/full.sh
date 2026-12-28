@@ -138,6 +138,12 @@ wait_until_gone "$culprit" || true
 finish
 expect 'asked to end: .*runaway' 'asks first'
 expect 'ending by force: .*did not end in time' 'then uses force'
+if [ "$(sudo grep -c 'asked to end' "$log")" -le 2 ]; then
+  echo "ok   deaf: asks each of the two once"
+else
+  echo "::error::deaf: asked more than once"
+  status=1
+fi
 expect 'calm again' 'the table is free again'
 grep -q 'Too many open files in system' "$work/deaf.out" && { echo "::error::deaf: the table became full"; status=1; } || echo "ok   deaf: the table never became full"
 

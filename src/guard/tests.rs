@@ -632,6 +632,34 @@ fn no_force_when_another_one_took_more_meanwhile() {
 }
 
 #[test]
+fn two_culprits_that_overtake_each_other_are_ended_one_by_one() {
+    let mut run = Run::new("end = 40%", vec![process(10, 100), process(11, 100)]);
+    for pid in [10, 11] {
+        run.system.manners.insert(pid, Manner::IgnoresAsking);
+    }
+    let mut files = 19_800;
+    while run.signals().len() < 4 && files < 200_000 {
+        files += 300;
+        for (pid, more) in [(10, files / 50 % 2 * 200), (11, files / 100 % 3 * 150)] {
+            if run.system.running.iter().any(|process| process.pid == pid) {
+                run.system.set(pid, files + more);
+            }
+        }
+        run.look(20);
+    }
+    let mut asked: Vec<i32> = Vec::new();
+    for (index, (pid, signal)) in run.signals().iter().enumerate() {
+        let expected = [Signal::Ask, Signal::Force][index % 2];
+        assert_eq!(*signal, expected, "{:?}", run.signals());
+        asked.push(*pid);
+    }
+    assert_eq!((asked[0], asked[2]), (asked[1], asked[3]));
+    assert_ne!(asked[0], asked[2]);
+    assert!(files < 70_000, "{files}");
+    assert_eq!(run.said("is left alone now"), 0);
+}
+
+#[test]
 fn the_last_warning_is_loud_and_comes_once() {
     let mut run = Run::new("", vec![process(10, 100)]);
     let mut loud = Vec::new();

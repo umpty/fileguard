@@ -370,7 +370,8 @@ impl Guard {
             }
             reason.is_none()
         });
-        alarm.reconsider(processes, before, table, outcome);
+        let is_kept = |process: &Process| known.protection(process, &line, never, system).is_some();
+        alarm.reconsider(processes, before, table, is_kept, outcome);
         alarm.force(system, now, patience(table, self.speed), outcome);
 
         let expected = alarm.expected(now, table, before.unseen_gain(processes, table.open));
@@ -573,28 +574,29 @@ impl Alarm {
             .saturating_sub(closing.min(unseen_gain))
     }
 
-    /// Uses no force when somebody else took more in the meantime: then it is not sure any more.
+    /// Uses no force when one that may not be ended, or cannot be seen, clearly took more in the
+    /// meantime: then the first one is not the culprit any more. Another culprit changes nothing.
     fn reconsider(
         &mut self,
         processes: &[Process],
         before: &Calm,
         table: Table,
+        mut is_kept: impl FnMut(&Process) -> bool,
         outcome: &mut Outcome,
     ) {
-        let is_asked = |process: &Process| {
+        let is_asked = |process: &&Process| {
             let target = process.target();
             self.asked.iter().any(|asked| Some(asked.target) == target)
         };
-        let (mut asked, mut other) = (0, before.unseen_gain(processes, table.open));
-        for process in processes {
-            let gain = before.gain(process);
-            if is_asked(process) {
-                asked += gain;
-            } else {
-                other = other.max(gain);
-            }
-        }
-        if other <= asked {
+        let gain = |process: &Process| before.gain(process);
+        let asked: u64 = processes.iter().filter(is_asked).map(gain).sum();
+        let clearly = asked + asked / 10;
+        let others = processes.iter().filter(|process| !is_asked(process));
+        if before.unseen_gain(processes, table.open) <= clearly
+            && !others
+                .filter(|process| gain(process) > clearly)
+                .any(&mut is_kept)
+        {
             return;
         }
         let waiting = |asked: &Asked| asked.forced.is_none();
