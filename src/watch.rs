@@ -92,6 +92,7 @@ pub fn watch(order: Order, journal: Journal) -> Result<u8, Problem> {
             Ok(outcome) => {
                 let wait = outcome.wait;
                 watcher.take(outcome, start.elapsed(), &mut guard)?;
+                watcher.compare(&mut guard, &mut mac)?;
                 std::thread::sleep(wait);
             }
             Err(error) => {
@@ -108,7 +109,10 @@ struct Watcher {
     lost: usize,
     clock: Clock,
     notices: Notices,
-    pending: Option<Notice>,
+    /// What waits for room, one for each subject.
+    pending: [Option<Notice>; 2],
+    /// Whether the entries of the list still have to be compared with what runs.
+    unlisted: bool,
     own: Own,
     source: PathBuf,
     options: Options,
@@ -129,7 +133,8 @@ impl Watcher {
             clock: Clock::new(),
             notices: Notices::start(way, order.application.clone(), shown)
                 .map_err(Problem::Start)?,
-            pending: None,
+            pending: [None, None],
+            unlisted: true,
             own: Own::new(&order.source),
             source: order.source.clone(),
             options: order.options.clone(),
@@ -157,7 +162,7 @@ impl Watcher {
                 "the settings are wrong, so nothing is ended: {}: {problem}",
                 clean(&self.source.to_string_lossy())
             ))?;
-            self.pending = Some(wrong(problem));
+            self.pending[About::Settings as usize] = Some(wrong(problem));
         } else {
             self.notices.over(About::Settings);
         }
@@ -200,15 +205,15 @@ impl Watcher {
             self.write(line)?;
         }
         if outcome.notice.is_some() {
-            self.pending = outcome.notice;
+            self.pending[About::Table as usize] = outcome.notice;
         }
         if outcome.calm && !self.calm {
             self.notices.over(About::Table);
         }
-        if outcome.room
-            && let Some(notice) = self.pending.take()
-        {
-            self.notices.send(notice);
+        if outcome.room {
+            for notice in self.pending.iter_mut().filter_map(Option::take) {
+                self.notices.send(notice);
+            }
         }
         if let Some(failure) = self.notices.failure() {
             self.write(&format!("a notification could not be shown: {failure}"))?;
@@ -218,6 +223,20 @@ impl Watcher {
         if outcome.free >= SPARE && now.saturating_sub(self.kept) >= HOUSEKEEPING {
             self.kept = now;
             self.keep_house(guard)?;
+        }
+        Ok(())
+    }
+
+    /// Names once what the list means nothing with, which can be a mistake in a name.
+    fn compare(&mut self, guard: &mut Guard, mac: &mut Mac) -> Result<(), Problem> {
+        if !std::mem::take(&mut self.unlisted) {
+            return Ok(());
+        }
+        for entry in guard.idle_entries(mac) {
+            self.write(&format!(
+                "never = {} means no program that runs now",
+                clean(&entry)
+            ))?;
         }
         Ok(())
     }
@@ -269,7 +288,7 @@ impl Watcher {
                 "the changed settings are wrong, so nothing is ended: {}: {problem}",
                 clean(&self.source.to_string_lossy())
             ))?;
-            self.pending = Some(wrong(problem));
+            self.pending[About::Settings as usize] = Some(wrong(problem));
             return Ok(());
         }
         self.write(&format!("the settings changed: {}", limits(&loaded, table)))?;
@@ -278,6 +297,7 @@ impl Watcher {
         self.notices.set(loaded.settings.notify.clone());
         self.tell(&loaded.settings, table)?;
         guard.set(loaded.settings, loaded.never);
+        self.unlisted = true;
         Ok(())
     }
 
@@ -319,6 +339,7 @@ fn wrong(problem: &Wrong) -> Notice {
         key: problem.to_string(),
         title: "Settings are wrong".into(),
         text: "Nothing is ended. See fileguard status.".into(),
+        loud: false,
     }
 }
 

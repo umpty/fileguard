@@ -4,7 +4,7 @@ use std::collections::{HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::time::Duration;
 
-use crate::culprit::{Calm, Known, Scene, choose, line_of, unseen};
+use crate::culprit::{Calm, Known, Reason, Scene, Verdict, choose, line_of, unseen};
 use crate::never::Never;
 use crate::notice::{About, Notice};
 use crate::program::{is_virtual_machine, label};
@@ -17,6 +17,9 @@ const FASTEST: f64 = 2_000_000.0;
 const SHORTEST_WAIT: Duration = Duration::from_millis(20);
 const LONGEST_WAIT: Duration = Duration::from_millis(250);
 const LONGEST_PATIENCE: Duration = Duration::from_secs(10);
+/// Free files that are enough to start the program that shows a notification.
+const ROOM: u64 = 1500;
+const TIME_TO_CLOSE: Duration = Duration::from_secs(10);
 const TIME_TO_DIE: Duration = Duration::from_secs(2);
 /// A note is taken this often, also during an alarm, and kept for about an hour.
 const NOTE_EVERY: Duration = Duration::from_secs(600);
@@ -62,6 +65,8 @@ pub struct Guard {
 struct Alarm {
     reported: u64,
     noticed: u64,
+    /// Whether the last and loudest warning was given: nine tenths are full.
+    loud: bool,
     reported_at: Duration,
     repeat: Duration,
     above_end: bool,
@@ -70,6 +75,7 @@ struct Alarm {
     asked: Vec<Asked>,
     /// When programs went that were ended, and how many files the system still has to close.
     closing: Vec<(Duration, u64)>,
+    last_gone: Option<Duration>,
     refused: HashSet<Target>,
     nobody: bool,
 }
@@ -153,7 +159,7 @@ impl Guard {
         let limits = self.settings.limits(table.limit);
         let Limits { warn, end, .. } = limits;
         let mut outcome = Outcome {
-            room: table.free() >= table.limit / 10,
+            room: table.free() >= ROOM,
             free: table.free(),
             ..Outcome::default()
         };
@@ -189,6 +195,7 @@ impl Guard {
         let new = self.alarm.is_none();
         let alarm = self.alarm.get_or_insert_with(|| Alarm::new(now));
         let report = new
+            || (!alarm.loud && table.free() <= table.limit / 10)
             || (above_end && !alarm.above_end)
             || table.open >= alarm.reported + table.limit / 20
             || now.saturating_sub(alarm.reported_at) >= alarm.repeat;
@@ -224,7 +231,7 @@ impl Guard {
         self.known.note(&processes, system);
         self.notes.truncate(NOTES_KEPT - 1);
         self.notes
-            .push_front(Calm::of(&processes, table.open, clock));
+            .push_front(Calm::of(&processes, table.open, clock, system));
         self.noted_at = Some(now);
     }
 
@@ -292,8 +299,10 @@ impl Guard {
         if let Some(culprit) = culprit {
             holders.sort_by_key(|process| process.pid != culprit.pid);
         }
-        if new || table.open >= alarm.noticed + table.limit / 5 {
+        let is_loud = !alarm.loud && table.free() <= table.limit / 10;
+        if new || is_loud || table.open >= alarm.noticed + table.limit / 5 {
             alarm.noticed = table.open;
+            alarm.loud |= is_loud;
             let line = line_of(self.pid, processes);
             let is_ended = limits.end.is_some()
                 && culprit.is_some_and(|culprit| {
@@ -301,11 +310,13 @@ impl Guard {
                         .protection(culprit, &line, &self.never, system)
                         .is_none()
                 });
-            let hidden = before.unseen_gain(processes, table.open);
+            let hidden = before.hidden_gain(processes, table.open, system);
             let culprit = culprit.map(|culprit| (culprit, before.gain(culprit)));
             let culprit = culprit.filter(|(_, count)| *count >= hidden);
             let largest = largest.filter(|_| hidden < limits.least);
-            outcome.notice = Some(warning(system, table, culprit, is_ended, largest));
+            let mut notice = warning(system, table, culprit, is_ended, largest);
+            notice.loud = is_loud;
+            outcome.notice = Some(notice);
         }
         for process in holders.into_iter().take(HOLDERS) {
             outcome
@@ -359,6 +370,8 @@ impl Guard {
             }
             reason.is_none()
         });
+        let is_kept = |process: &Process| known.protection(process, &line, never, system).is_some();
+        alarm.reconsider(processes, before, table, is_kept, outcome);
         alarm.force(system, now, patience(table, self.speed), outcome);
 
         let expected = alarm.expected(now, table, before.unseen_gain(processes, table.open));
@@ -377,47 +390,44 @@ impl Guard {
             .collect();
         let scene = Scene {
             processes,
+            open: table.open,
             before,
             least: limits.least,
             done: &done,
-            nearly_full: table.free() <= table.limit / 10,
         };
-        let chosen = choose(&scene, system, &mut |process, system| {
-            known.protection(process, &line, never, system).is_none()
+        let verdict = choose(&scene, system, &mut |process, system| {
+            known.protection(process, &line, never, system)
         });
-        if !chosen.is_empty() {
-            alarm.ask(system, now, &chosen, outcome);
+        if let Verdict::End(chosen) = &verdict {
+            alarm.ask(system, now, chosen, outcome);
             return;
         }
-        if alarm.nobody || !alarm.asked.is_empty() {
+        let is_closing = alarm
+            .last_gone
+            .is_some_and(|gone| now.saturating_sub(gone) < TIME_TO_CLOSE);
+        if alarm.nobody || (is_closing && matches!(verdict, Verdict::Hidden(_))) {
             return;
         }
         alarm.nobody = true;
-        let mut text = format!(
-            "nothing to end: no program that may be ended took {} files since {}",
-            Number(limits.least),
-            before.clock
-        );
-        let most = processes.iter().max_by_key(|process| before.gain(process));
-        let hidden = before.unseen_gain(processes, table.open);
-        if hidden >= limits.least {
-            _ = write!(
-                text,
-                ". Processes of the system or of other users took at least {}",
-                Number(hidden)
-            );
-        } else if let Some(most) = most.filter(|most| before.gain(most) >= limits.least)
-            && let Some(reason) = known.protection(most, &line, never, system)
-        {
-            let name = label(system, most);
-            _ = write!(text, ". {} {name} took the most, and {reason}", most.pid);
+        let (line, text) = explain(&verdict, before, limits.least, system);
+        outcome.lines.push(format!("nothing is ended: {line}"));
+        outcome.notice = Some(notice("nothing", "Too many files are open".into(), text));
+    }
+
+    /// The entries of the list that mean no process now, while programs are ended.
+    pub fn idle_entries(&mut self, system: &mut impl System) -> Vec<String> {
+        if self.settings.end == End::Off || self.never.is_empty() {
+            return Vec::new();
         }
-        outcome.lines.push(text);
-        outcome.notice = Some(notice(
-            "nothing to end",
-            "Too many files are open".into(),
-            "There is no program that fileguard may end.".into(),
-        ));
+        let mut found = HashSet::new();
+        for process in system.processes() {
+            found.extend(self.known.listed(&process, &self.never, system));
+        }
+        let entries = self.settings.never.iter().enumerate();
+        entries
+            .filter(|(index, _)| !found.contains(index))
+            .map(|(_, entry)| entry.clone())
+            .collect()
     }
 }
 
@@ -444,6 +454,7 @@ impl Alarm {
         Self {
             reported: 0,
             noticed: 0,
+            loud: false,
             reported_at: now,
             repeat: FIRST_REPEAT,
             above_end: false,
@@ -451,6 +462,7 @@ impl Alarm {
             below_since: None,
             asked: Vec::new(),
             closing: Vec::new(),
+            last_gone: None,
             refused: HashSet::new(),
             nobody: false,
         }
@@ -484,6 +496,7 @@ impl Alarm {
             names.join(", "),
             Number(table.open)
         ));
+        self.last_gone = Some(now);
         gone.into_iter()
             .map(|asked| {
                 self.closing.push((now, asked.last));
@@ -559,6 +572,41 @@ impl Alarm {
             .filter(|asked| asked.is_hopeful(now))
             .fold(table.open, |open, asked| open.saturating_sub(asked.last))
             .saturating_sub(closing.min(unseen_gain))
+    }
+
+    /// Uses no force when one that may not be ended, or cannot be seen, clearly took more in the
+    /// meantime: then the first one is not the culprit any more. Another culprit changes nothing.
+    fn reconsider(
+        &mut self,
+        processes: &[Process],
+        before: &Calm,
+        table: Table,
+        mut is_kept: impl FnMut(&Process) -> bool,
+        outcome: &mut Outcome,
+    ) {
+        let is_asked = |process: &&Process| {
+            let target = process.target();
+            self.asked.iter().any(|asked| Some(asked.target) == target)
+        };
+        let gain = |process: &Process| before.gain(process);
+        let asked: u64 = processes.iter().filter(is_asked).map(gain).sum();
+        let clearly = asked + asked / 10;
+        let others = processes.iter().filter(|process| !is_asked(process));
+        if before.unseen_gain(processes, table.open) <= clearly
+            && !others
+                .filter(|process| gain(process) > clearly)
+                .any(&mut is_kept)
+        {
+            return;
+        }
+        let waiting = |asked: &Asked| asked.forced.is_none();
+        for asked in self.asked.iter().filter(|asked| waiting(asked)) {
+            outcome.lines.push(format!(
+                "{} {} is left alone now: another one took more",
+                asked.target.pid, asked.name
+            ));
+        }
+        self.asked.retain(|asked| !waiting(asked));
     }
 
     /// Ends by force what did not end by itself in its own time.
@@ -639,6 +687,52 @@ fn pause(table: Table, next: Option<u64>, speed: f64) -> Duration {
     Duration::from_secs_f64(wait).clamp(SHORTEST_WAIT, LONGEST_WAIT)
 }
 
+/// Says in the log and in a notification who took the files and why nothing is ended.
+fn explain(
+    verdict: &Verdict,
+    before: &Calm,
+    least: u64,
+    system: &mut impl System,
+) -> (String, String) {
+    let clock = &before.clock;
+    match verdict {
+        Verdict::Kept(process, reason) => {
+            let name = label(system, process);
+            let taken = Number(before.gain(process));
+            let text = match reason {
+                Reason::Listed => "It is on your list of programs that are never ended.",
+                Reason::Ending => "It does not end.",
+                _ => "It may not be ended.",
+            };
+            (
+                format!(
+                    "{} {name} took the most, {taken} files since {clock}, and {reason}",
+                    process.pid
+                ),
+                format!("{name} took {taken}. {text}"),
+            )
+        }
+        Verdict::Hidden(files) => (
+            format!(
+                "processes of the system or of other users took the most, up to {} files since {clock}",
+                Number(*files)
+            ),
+            "Not by a program of yours. Nothing is ended.".into(),
+        ),
+        Verdict::Scattered(files) => (
+            format!(
+                "many small programs took {} files since {clock}, and none of them the most",
+                Number(*files)
+            ),
+            "Many small programs took them. Nothing is ended.".into(),
+        ),
+        Verdict::Nobody | Verdict::End(_) => (
+            format!("no program took {} files since {clock}", Number(least)),
+            "It is not sure who took them. Nothing is ended.".into(),
+        ),
+    }
+}
+
 /// Warns with the program that took the files, or with the one that has the most.
 fn warning(
     system: &mut impl System,
@@ -652,7 +746,11 @@ fn warning(
         Number(table.open),
         Number(table.limit)
     );
-    let key = percent(table.open, table.limit) / 20;
+    let key = if table.free() <= table.limit / 10 {
+        9
+    } else {
+        percent(table.open, table.limit) / 20
+    };
     if let Some((culprit, count)) = culprit {
         let name = label(system, culprit);
         let is_machine = is_virtual_machine(system.path(culprit.pid).as_deref());
@@ -715,6 +813,7 @@ fn notice(key: &str, title: String, text: String) -> Notice {
         key: key.into(),
         title,
         text,
+        loud: false,
     }
 }
 

@@ -88,6 +88,23 @@ fn turns_on_and_off_and_keeps_settings_and_log() {
 }
 
 #[test]
+fn a_guard_that_replaces_itself_is_not_off() {
+    let home = Home::new(false);
+    std::fs::create_dir(home.path("agents")).unwrap();
+    std::fs::write(&home.place.agent, "").unwrap();
+    assert_eq!(home.place.running().unwrap(), None);
+    let place = home.place.clone();
+    let starter = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let log = place.log.to_str().unwrap();
+        crate::common::Watch::start(&place.settings, &["--log", log])
+    });
+    let found = home.place.running_now().unwrap();
+    let watch = starter.join().unwrap();
+    assert_eq!(found, Some(watch.process.pid().cast_signed()));
+}
+
+#[test]
 fn an_administrator_runs_a_copy_that_nobody_else_can_change() {
     let home = Home::new(true);
     home.place.turn_on(Path::new(PROGRAM)).unwrap();

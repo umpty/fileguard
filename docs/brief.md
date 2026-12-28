@@ -81,9 +81,9 @@ Out of scope: a program that fills the table on purpose and hides from the guard
 
 ## Choices
 
-- **When in doubt it warns.** A program that cannot be identified, a list with a mistake, a table without notes of who had how many files: in each case nothing is ended.
-- **Who took it.** The guard notes at its start and every ten minutes how many files each process has, also during an alarm, and keeps that for an hour. It goes by what each one took since the oldest note, so a leak within the hour is seen, and a program that always has many files is not blamed. Only a table that is nine tenths full is worse than a wrong guess: then the largest goes.
-- **One at a time.** The next culprit is chosen when the last one is gone and its files are closed, or when it could not be ended for two seconds. Every one is asked first and has its own time. Several culprits can fill the table meanwhile, and the guard works in a full one.
+- **When in doubt it warns.** A program that cannot be identified, a list with a mistake, a table without notes of who had how many files, a culprit that is kept or hidden, many small programs without a common group: in each case nothing is ended.
+- **Who took it.** The guard notes at its start and every ten minutes how many files each process has, also during an alarm, and keeps that for an hour. It goes by what each one took since the oldest note, so a leak within the hour is seen, and a program that always has many files is not blamed. All are ranked, also those that may not be ended or cannot be seen, and only the first can be the culprit. When that one may not be ended nobody is: ending another one costs work and frees little, also in a full table.
+- **One at a time.** The next culprit is chosen when the last one is gone and its files are closed. Every one is asked first and has its own time. Several culprits can fill the table meanwhile, and the guard works in a full one.
 - **The list holds.** It knows a program by every path it had while it ran, follows links in the usual directories and in those on the list, and never forgets a target of a link while it runs. A program that comes on the list after it was asked is not forced.
 - **How often it looks.** Pipes can be opened at 2 million files a second in a test, ordinary files at 150,000 to 300,000. The guard sleeps for as long as the free part of the table takes at the first speed, between 20 ms and 250 ms.
 - **How long it waits after asking.** Half of the time that is left at the present speed, and at most ten seconds.

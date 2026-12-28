@@ -59,7 +59,8 @@ fn tells_the_limits_and_what_is_wrong() {
     let running = format!("guard        on, process {}\n", guard.process.pid());
     assert!(said.contains(&running), "{said}");
     assert!(
-        said.contains(" (90%)\n") && said.contains("never ends   nobody here, 0 processes now\n")
+        said.contains(" (90%)\n")
+            && said.contains("never ends   nobody here, means nothing that runs now\n")
     );
     assert!(!said.contains("problem"));
 

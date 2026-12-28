@@ -17,6 +17,8 @@ pub enum Reason {
     System,
     Listed,
     Unseen,
+    /// It got a signal already, or it is on its way out.
+    Ending,
 }
 
 impl fmt::Display for Reason {
@@ -26,6 +28,7 @@ impl fmt::Display for Reason {
             Self::System => "it belongs to the system",
             Self::Listed => "it is on the list of programs that are never ended",
             Self::Unseen => "it could not be identified",
+            Self::Ending => "it does not end",
         })
     }
 }
@@ -35,13 +38,15 @@ impl fmt::Display for Reason {
 pub struct Calm {
     files: HashMap<Target, u64>,
     unseen: u64,
+    hidden: u64,
     /// The time of day it was, for people.
     pub clock: String,
 }
 
 impl Calm {
-    pub fn of(processes: &[Process], open: u64, clock: &str) -> Self {
+    pub fn of(processes: &[Process], open: u64, clock: &str, system: &mut impl System) -> Self {
         Self {
+            hidden: hidden(processes, open, system),
             clock: clock.into(),
             unseen: unseen(processes, open),
             files: processes
@@ -51,7 +56,12 @@ impl Calm {
         }
     }
 
-    /// What the processes that this user may not see took since then.
+    /// The most that processes which cannot be seen may have taken since then.
+    pub fn hidden_gain(&self, processes: &[Process], open: u64, system: &mut impl System) -> u64 {
+        hidden(processes, open, system).saturating_sub(self.hidden)
+    }
+
+    /// What the processes that this user may not see took since then, at least.
     pub fn unseen_gain(&self, processes: &[Process], open: u64) -> u64 {
         unseen(processes, open).saturating_sub(self.unseen)
     }
@@ -71,6 +81,23 @@ impl Calm {
 /// processes share is counted for both.
 pub fn unseen(processes: &[Process], open: u64) -> u64 {
     let seen = processes.iter().filter_map(|process| process.files).sum();
+    open.saturating_sub(seen)
+}
+
+/// A file that several processes hold is worth a look from this many files on.
+const SAMPLED: u64 = 100;
+
+fn own(process: &Process, system: &mut impl System) -> u64 {
+    match process.files.unwrap_or(0) {
+        files if files < SAMPLED => files,
+        files => system.own_files(process.pid).min(files),
+    }
+}
+
+/// The files that belong to no process this user may see. At most, because a file that two
+/// processes share is counted for none of them.
+fn hidden(processes: &[Process], open: u64, system: &mut impl System) -> u64 {
+    let seen = processes.iter().map(|process| own(process, system)).sum();
     open.saturating_sub(seen)
 }
 
@@ -196,30 +223,162 @@ fn is_system_path(path: &Path) -> bool {
 /// What to look at when choosing.
 pub(crate) struct Scene<'a> {
     pub(crate) processes: &'a [Process],
+    pub(crate) open: u64,
     /// How many files each had about an hour ago, or when the guard started.
     pub(crate) before: &'a Calm,
     pub(crate) least: u64,
-    /// What was tried already.
+    /// What was signalled already.
     pub(crate) done: &'a HashSet<Target>,
-    /// The table is so full that the largest is taken when nobody took enough.
-    pub(crate) nearly_full: bool,
 }
 
-/// Picks one culprit: the process that took the most files, when it took at least `least`,
-/// together with the ones that hold the very same files. When there is none, the members of one
-/// group that took them together, such as all of one command in a terminal.
+/// Who took the most files.
+#[derive(Debug)]
+pub(crate) enum Verdict<'a> {
+    /// These, and they may be ended.
+    End(Vec<&'a Process>),
+    /// This one, and it may not be ended.
+    Kept(&'a Process, Reason),
+    /// Processes that this user may not see.
+    Hidden(u64),
+    /// Many small ones that have nothing to do with each other.
+    Scattered(u64),
+    /// Nobody took enough.
+    Nobody,
+}
+
+/// Processes that took files together: one, a family with the very same files, or the small ones
+/// of a group.
+struct Unit<'a> {
+    taken: u64,
+    members: Vec<&'a Process>,
+    /// Files that belong to none of the members alone.
+    shared: u64,
+}
+
+/// Finds who took the most files, among all processes and not only those that may be ended. Only
+/// that one can be the culprit: when it may not be ended, or when it is not sure who it is,
+/// nobody else is.
 pub(crate) fn choose<'a, S: System>(
     scene: &Scene<'a>,
     system: &mut S,
-    may_end: &mut impl FnMut(&Process, &mut S) -> bool,
-) -> Vec<&'a Process> {
-    let took = |process: &Process| scene.before.gain(process);
-    let found = pick(scene, &took, system, may_end);
-    if !found.is_empty() || !scene.nearly_full {
-        return found;
+    protection: &mut impl FnMut(&Process, &mut S) -> Option<Reason>,
+) -> Verdict<'a> {
+    let (mut units, scattered) = units(scene, system);
+    units.sort_by_key(|unit| {
+        let first = unit.members.first().map(|process| process.pid);
+        (std::cmp::Reverse(unit.taken), first)
+    });
+    let hidden = scene
+        .before
+        .hidden_gain(scene.processes, scene.open, system);
+    let top = units
+        .into_iter()
+        .next()
+        .filter(|unit| unit.taken >= scene.least);
+    let Some(top) = top else {
+        return if hidden >= scene.least && hidden >= scattered {
+            Verdict::Hidden(hidden)
+        } else if scattered >= scene.least {
+            Verdict::Scattered(scattered)
+        } else {
+            Verdict::Nobody
+        };
+    };
+    let hidden = hidden.saturating_sub(top.shared);
+    if hidden >= top.taken {
+        return Verdict::Hidden(hidden);
     }
-    let holds = |process: &Process| process.files.unwrap_or(0);
-    pick(scene, &holds, system, may_end)
+    if scattered >= top.taken {
+        return Verdict::Scattered(scattered);
+    }
+    for member in &top.members {
+        let is_ending = member.exiting
+            || member
+                .target()
+                .is_some_and(|target| scene.done.contains(&target));
+        let reason = if is_ending {
+            Some(Reason::Ending)
+        } else {
+            protection(member, system)
+        };
+        if let Some(reason) = reason {
+            return Verdict::Kept(member, reason);
+        }
+    }
+    Verdict::End(top.members)
+}
+
+/// All that took files, and what the small ones took that are in none of them.
+fn units<'a, S: System>(scene: &Scene<'a>, system: &mut S) -> (Vec<Unit<'a>>, u64) {
+    let mut ranked: Vec<(u64, u64, &Process)> = scene
+        .processes
+        .iter()
+        .map(|process| (scene.before.gain(process), process))
+        .filter(|(gain, _)| *gain > 0)
+        .map(|(gain, process)| {
+            let files = process.files.unwrap_or(0).max(1);
+            let own = own(process, system);
+            (gain, gain.saturating_mul(own) / files, process)
+        })
+        .collect();
+    ranked.sort_by_key(|(gain, _, process)| (std::cmp::Reverse(*gain), process.pid));
+
+    let mut units: Vec<Unit> = Vec::new();
+    let mut placed: HashSet<i32> = HashSet::new();
+    for (gain, own, process) in &ranked {
+        if *gain < scene.least || placed.contains(&process.pid) {
+            continue;
+        }
+        let mut members = vec![*process];
+        let is_shared = own.saturating_mul(2) < *gain;
+        if is_shared {
+            let files = process.files.unwrap_or(0);
+            members.extend(ranked.iter().map(|(.., other)| *other).filter(|other| {
+                !placed.contains(&other.pid)
+                    && is_related(process, other)
+                    && other.files.unwrap_or(0).saturating_mul(2) >= files
+                    && system.shares(process.pid, other.pid)
+            }));
+        }
+        let is_family = members.len() > 1;
+        if is_family || *own >= scene.least {
+            placed.extend(members.iter().map(|member| member.pid));
+            units.push(Unit {
+                taken: if is_family { *gain } else { *own },
+                shared: if is_family { *gain } else { 0 },
+                members,
+            });
+        }
+    }
+
+    let mut groups: HashMap<i32, Vec<(u64, &Process)>> = HashMap::new();
+    let mut scattered = 0;
+    for (_, own, process) in &ranked {
+        if !placed.contains(&process.pid) {
+            scattered += own;
+            if process.group > 1 {
+                groups
+                    .entry(process.group)
+                    .or_default()
+                    .push((*own, process));
+            }
+        }
+    }
+    for mut members in groups.into_values() {
+        members.sort_by_key(|(own, process)| (std::cmp::Reverse(*own), process.pid));
+        let most = members.first().map_or(0, |(own, _)| *own);
+        members.retain(|(own, _)| own * 2 >= most);
+        let taken = members.iter().map(|(own, _)| own).sum();
+        if taken >= scene.least {
+            scattered -= taken;
+            units.push(Unit {
+                taken,
+                shared: 0,
+                members: members.into_iter().map(|(_, process)| process).collect(),
+            });
+        }
+    }
+    (units, scattered)
 }
 
 /// Whether one was made by the other or both by the same process. Files alone do not prove it: two
@@ -232,127 +391,109 @@ fn is_related(one: &Process, other: &Process) -> bool {
             || (one.parent > 1 && one.parent == other.parent))
 }
 
-fn pick<'a, S: System>(
-    scene: &Scene<'a>,
-    count: &impl Fn(&Process) -> u64,
-    system: &mut S,
-    may_end: &mut impl FnMut(&Process, &mut S) -> bool,
-) -> Vec<&'a Process> {
-    let is_done = |process: &Process| {
-        process
-            .target()
-            .is_none_or(|target| scene.done.contains(&target))
-    };
-    let mut ranked: Vec<(u64, &Process)> = scene
-        .processes
-        .iter()
-        .filter(|process| !process.exiting && process.files.is_some())
-        .map(|process| (count(process), process))
-        .filter(|(taken, _)| *taken > 0)
-        .collect();
-    ranked.sort_by_key(|(taken, process)| (std::cmp::Reverse(*taken), process.pid));
-
-    for (taken, process) in &ranked {
-        if *taken < scene.least {
-            break;
-        }
-        if is_done(process) || !may_end(process, system) {
-            continue;
-        }
-        let files = process.files.unwrap_or(0).max(1);
-        let own = system.own_files(process.pid);
-        if own.saturating_mul(2) >= files {
-            if taken.saturating_mul(own) / files >= scene.least {
-                return vec![process];
-            }
-            continue;
-        }
-        let mut family = vec![*process];
-        for (_, other) in &ranked {
-            if is_related(process, other)
-                && other.files.unwrap_or(0).saturating_mul(2) >= files
-                && system.shares(process.pid, other.pid)
-            {
-                family.push(other);
-            }
-        }
-        if family.len() > 1
-            && family
-                .iter()
-                .all(|member| !is_done(member) && may_end(member, system))
-        {
-            return family;
-        }
-    }
-
-    let mut groups: HashMap<i32, Vec<(u64, &Process)>> = HashMap::new();
-    for (taken, process) in &ranked {
-        if *taken < scene.least && process.group > 1 && !is_done(process) {
-            groups
-                .entry(process.group)
-                .or_default()
-                .push((*taken, process));
-        }
-    }
-    let mut groups: Vec<(u64, Vec<&Process>)> = groups
-        .into_values()
-        .map(|members| {
-            let members = members.into_iter();
-            let mut main: Vec<(u64, &Process)> = members
-                .filter(|(_, process)| may_end(process, system))
-                .collect();
-            let most = main.first().map_or(0, |(taken, _)| *taken);
-            main.retain(|(taken, _)| taken * 2 >= most);
-            let sum = main.iter().map(|(taken, _)| taken).sum();
-            (sum, main.into_iter().map(|(_, process)| process).collect())
-        })
-        .filter(|(sum, _)| *sum >= scene.least)
-        .collect();
-    groups.sort_by_key(|(sum, members): &(u64, Vec<&Process>)| {
-        (
-            std::cmp::Reverse(*sum),
-            members.first().map(|process| process.pid),
-        )
-    });
-    groups
-        .into_iter()
-        .next()
-        .map_or_else(Vec::new, |(_, members)| members)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::fake::{Fake, process};
 
-    fn chosen(processes: &[Process], before: &Calm, least: u64, system: &mut Fake) -> Vec<i32> {
+    /// Process 99 is on the list, and `open` files are open.
+    fn judge(processes: &[Process], before: &Calm, open: u64, system: &mut Fake) -> String {
         let scene = Scene {
             processes,
+            open,
             before,
-            least,
-            done: &HashSet::new(),
-            nearly_full: false,
+            least: 5000,
+            done: &HashSet::from([process(98, 1).target().unwrap()]),
         };
-        let found = choose(&scene, system, &mut |process, _| process.pid != 99);
-        found.iter().map(|process| process.pid).collect()
+        let verdict = choose(&scene, system, &mut |process, _| {
+            (process.pid == 99).then_some(Reason::Listed)
+        });
+        match verdict {
+            Verdict::End(found) => {
+                let pids: Vec<String> = found.iter().map(|one| one.pid.to_string()).collect();
+                format!("end {}", pids.join(" "))
+            }
+            Verdict::Kept(process, reason) => format!("{} {reason:?}", process.pid),
+            Verdict::Hidden(files) => format!("hidden {files}"),
+            Verdict::Scattered(files) => format!("scattered {files}"),
+            Verdict::Nobody => "nobody".into(),
+        }
     }
 
-    fn pick(processes: &[Process], before: &Calm, least: u64) -> Vec<i32> {
-        chosen(processes, before, least, &mut Fake::of(processes.to_vec()))
+    fn pick(processes: &[Process], before: &Calm) -> String {
+        let open = processes.iter().filter_map(|process| process.files).sum();
+        judge(processes, before, open, &mut Fake::of(processes.to_vec()))
+    }
+
+    fn herd(pids: std::ops::Range<i32>, files: u64, group: i32) -> Vec<Process> {
+        let one = |pid| Process {
+            group,
+            ..process(pid, files)
+        };
+        pids.map(one).collect()
     }
 
     #[test]
     fn the_one_that_grew_is_chosen_and_not_the_largest() {
-        let calm = Calm::of(&[process(10, 60_000), process(11, 10)], 0, "14:02");
+        let before = [process(10, 60_000), process(11, 10)];
+        let calm = Calm::of(&before, 60_010, "14:02", &mut Fake::of(before.to_vec()));
         let now = [process(10, 61_000), process(11, 40_000), process(12, 9000)];
-        assert_eq!(pick(&now, &calm, 5000), [11]);
-        assert_eq!(pick(&now, &calm, 60_000), [0; 0]);
-        assert_eq!(pick(&now, &Calm::default(), 5000), [10]);
+        assert_eq!(pick(&now, &calm), "end 11");
+        let now = [process(10, 64_000), process(11, 4000)];
+        assert_eq!(pick(&now, &calm), "scattered 7990");
+        assert_eq!(pick(&now[..1], &calm), "nobody");
+        assert_eq!(pick(&before, &calm), "nobody");
+    }
+
+    #[test]
+    fn nobody_else_is_ended_when_the_culprit_is_kept_or_not_sure() {
+        let none = Calm::default();
+        let innocent = process(11, 5900);
+        for (culprit, verdict) in [
+            (process(99, 30_000), "99 Listed"),
+            (process(98, 30_000), "98 Ending"),
+            (
+                Process {
+                    exiting: true,
+                    ..process(10, 30_000)
+                },
+                "10 Ending",
+            ),
+            (process(10, 30_000), "end 10"),
+        ] {
+            assert_eq!(pick(&[innocent.clone(), culprit], &none), verdict);
+        }
+
+        let mut system = Fake::of(vec![innocent.clone()]);
+        let alone = std::slice::from_ref(&innocent);
+        assert_eq!(judge(alone, &none, 52_900, &mut system), "hidden 47000");
+        assert_eq!(judge(alone, &none, 11_800, &mut system), "hidden 5900");
+        assert_eq!(judge(alone, &none, 11_799, &mut system), "end 11");
+
+        let mut strangers: Vec<Process> = (20..40).map(|pid| process(pid, 900)).collect();
+        strangers.push(innocent);
+        assert_eq!(pick(&strangers, &none), "scattered 18000");
+    }
+
+    /// Workers that inherited their files look as if they had opened many, which would leave
+    /// nothing for a culprit that cannot be seen.
+    #[test]
+    fn shared_files_do_not_hide_a_culprit_that_cannot_be_seen() {
+        let none = Calm::default();
+        let mut now = herd(20..70, 900, 20);
+        now.push(process(11, 5900));
+        let mut system = Fake::of(now.clone());
+        for worker in &now[..50] {
+            system.shared.insert(worker.pid, 900);
+        }
+        let open = 900 + 5900 + 40_000;
+        assert_eq!(judge(&now, &none, open, &mut system), "hidden 40900");
+        assert_eq!(judge(&now, &none, 900 + 5900, &mut system), "end 11");
     }
 
     #[test]
     fn a_new_program_with_an_old_id_took_all_it_has() {
-        let calm = Calm::of(&[process(10, 60_000)], 0, "14:02");
+        let calm = Calm::of(&[process(10, 60_000)], 0, "14:02", &mut Fake::default());
         let mut other = process(10, 50_000);
         other.version = Some(99);
         assert_eq!(calm.gain(&other), 50_000);
@@ -361,61 +502,60 @@ mod tests {
 
     #[test]
     fn many_small_ones_of_one_group_are_ended_together() {
-        let mut now: Vec<Process> = (20..40).map(|pid| process(pid, 900)).collect();
-        for (index, process) in now.iter_mut().enumerate() {
-            process.group = if index < 15 { 20 } else { 35 };
-        }
         let none = Calm::default();
-        assert_eq!(pick(&now, &none, 10_000), (20..35).collect::<Vec<_>>());
-        assert_eq!(pick(&now, &none, 14_000), [0; 0]);
-        for process in &mut now {
-            process.group = 1;
-        }
-        assert_eq!(pick(&now, &none, 10_000), [0; 0], "group 1 is no group");
+        let mut now = herd(20..35, 900, 20);
+        now.extend(herd(35..40, 900, 35));
+        now.push(process(11, 6000));
+        let all: Vec<String> = (20..35).map(|pid: i32| pid.to_string()).collect();
+        assert_eq!(pick(&now, &none), format!("end {}", all.join(" ")));
+        assert_eq!(pick(&herd(20..25, 900, 20), &none), "nobody");
+        assert_eq!(pick(&herd(20..40, 900, 1), &none), "scattered 18000");
     }
 
     #[test]
     fn a_member_that_took_little_is_spared() {
-        let mut now: Vec<Process> = (20..30).map(|pid| process(pid, 900)).collect();
-        now.push(process(30, 400));
-        now.push(process(99, 5000));
-        now.push(process(31, 60_000));
-        for process in &mut now {
-            process.group = 20;
-        }
-        assert_eq!(pick(&now, &Calm::default(), 6000), [31]);
+        let none = Calm::default();
+        let mut now = herd(20..30, 900, 20);
+        now.extend(herd(30..31, 400, 20));
+        let all: Vec<String> = (20..30).map(|pid: i32| pid.to_string()).collect();
+        assert_eq!(pick(&now, &none), format!("end {}", all.join(" ")));
+        now.extend(herd(31..32, 60_000, 20));
+        assert_eq!(pick(&now, &none), "end 31");
         now.pop();
-        assert_eq!(
-            pick(&now, &Calm::default(), 6000),
-            (20..30).collect::<Vec<_>>(),
-            "not the small one, and the protected one does not count"
-        );
-        assert_eq!(pick(&now, &Calm::default(), 9100), [0; 0]);
+        now.extend(herd(99..100, 700, 20));
+        assert_eq!(pick(&now, &none), "99 Listed", "one of them is kept");
+        now.pop();
+        now.extend(herd(99..100, 300, 20));
+        assert_eq!(pick(&now, &none), format!("end {}", all.join(" ")));
     }
 
     #[test]
     fn a_family_is_one_culprit_and_a_member_that_is_kept_saves_it() {
+        let none = Calm::default();
         let mut now = vec![process(10, 45_000), process(11, 45_000), process(12, 8000)];
         now[1].parent = 10;
         let mut system = Fake::of(now.clone());
         system.shared.insert(10, 45_000);
         system.shared.insert(11, 45_000);
-        assert_eq!(chosen(&now, &Calm::default(), 5000, &mut system), [10, 11]);
+        assert_eq!(judge(&now, &none, 53_000, &mut system), "end 10 11");
+        assert_eq!(judge(&now, &none, 99_000, &mut system), "hidden 46000");
         now[1].parent = 1;
         assert_eq!(
-            chosen(&now, &Calm::default(), 5000, &mut system),
-            [12],
-            "strangers that opened the same files are no family"
+            judge(&now, &none, 53_000, &mut system),
+            "hidden 45000",
+            "strangers that hold the same files: it is not sure whose they are"
         );
-        now[1] = process(99, 45_000);
-        now[1].parent = 10;
+        now[1] = Process {
+            parent: 10,
+            ..process(99, 45_000)
+        };
         system.running.clone_from(&now);
         system.shared.insert(99, 45_000);
-        assert_eq!(chosen(&now, &Calm::default(), 5000, &mut system), [12]);
+        assert_eq!(judge(&now, &none, 53_000, &mut system), "99 Listed");
         now.truncate(1);
         assert_eq!(
-            chosen(&now, &Calm::default(), 5000, &mut system),
-            [0; 0],
+            judge(&now, &none, 1, &mut system),
+            "nobody",
             "copies of one file do not fill the table"
         );
     }

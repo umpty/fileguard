@@ -132,6 +132,9 @@ enum Action {
     Notice {
         #[arg(long, default_value_t = 10)]
         wait: u64,
+        /// With a sound
+        #[arg(long)]
+        loud: bool,
         /// Only tell whether it would be shown
         #[arg(long, conflicts_with_all = ["title", "text"])]
         check: bool,
@@ -258,11 +261,15 @@ fn run(arguments: Arguments) -> Result<u8, Failure> {
             print(&page)
         }
         Action::Notice {
-            wait, title, text, ..
+            wait,
+            loud,
+            title,
+            text,
+            ..
         } => {
             let patience = Duration::from_secs(wait);
             let shown = match (title, text) {
-                (Some(title), Some(text)) => banner::show(&title, &text, patience)?,
+                (Some(title), Some(text)) => banner::show(&title, &text, loud, patience)?,
                 _ => banner::is_allowed(patience)?,
             };
             Ok(match shown {
@@ -436,7 +443,7 @@ fn show_status(json: bool) -> Result<u8, Failure> {
     let mut mac = Mac::new()?;
     let table = read_table()?;
     let mut problems = Vec::new();
-    let pid = place.running().unwrap_or_else(|error| {
+    let pid = place.running_now().unwrap_or_else(|error| {
         problems.push(format!("cannot read the log: {error}"));
         None
     });
@@ -546,12 +553,11 @@ at least     {}
             limit(self.least),
         );
         for entry in &self.never {
-            _ = writeln!(
-                out,
-                "never ends   {}, {} now",
-                clean(&entry.entry),
-                many(length(entry.processes), "process", "processes")
-            );
+            let now = match entry.processes {
+                0 => "means nothing that runs now".into(),
+                count => format!("{} now", many(length(count), "process", "processes")),
+            };
+            _ = writeln!(out, "never ends   {}, {now}", clean(&entry.entry));
         }
         if self.unidentified > 0 {
             _ = writeln!(

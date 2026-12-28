@@ -345,25 +345,23 @@ fn files_that_are_still_closing_are_not_blamed_on_the_next_one() {
     run.system.base = 60_000;
     run.looks(50, 20);
     assert_eq!(run.signals(), [(10, Signal::Ask)]);
-    assert_eq!(run.said("nothing to end"), 0);
-    run.looks(150, 20);
-    assert_eq!(run.signals().len(), 2, "two seconds are enough");
+    run.looks(400, 20);
+    assert_eq!(run.said("nothing is ended"), 0);
+    run.looks(400, 20);
+    assert_eq!(run.signals().len(), 1, "it is not sure whose they are");
+    assert_eq!(run.said("nothing is ended"), 1);
 }
 
 #[test]
-fn one_that_does_not_die_does_not_stop_the_guard() {
+fn one_that_does_not_die_is_not_paid_for_by_another() {
     let mut run = Run::new("end = 40%", vec![process(10, 100), process(11, 100)]);
     run.system.manners.insert(10, Manner::Lingers);
     run.system.set(10, 88_000);
     run.system.set(11, 11_500);
-    run.look(200);
-    run.look(20);
-    let first = [(10, Signal::Ask), (10, Signal::Force)];
-    assert_eq!(run.signals(), first);
-    run.looks(90, 20);
-    assert_eq!(run.signals(), first);
-    run.looks(60, 20);
-    assert_eq!(run.signals()[2], (11, Signal::Ask));
+    run.looks(500, 20);
+    assert_eq!(run.signals(), [(10, Signal::Ask), (10, Signal::Force)]);
+    let line = "nothing is ended: 10 program10 took the most, 87,900 files since 14:02, and it does not end";
+    assert_eq!(run.said(line), 1);
 }
 
 #[test]
@@ -401,7 +399,7 @@ fn says_so_when_nothing_may_be_ended() {
     run.looks(100, 200);
     assert_eq!(run.signals(), []);
     assert_eq!(
-        run.said("nothing to end: no program that may be ended took 5,000 files since 14:02"),
+        run.said("nothing is ended: processes of the system or of other users took the most, up to 45,000"),
         1
     );
     assert_eq!(
@@ -410,9 +408,7 @@ fn says_so_when_nothing_may_be_ended() {
         ),
         1
     );
-    assert_eq!(run.said("other users took at least 45,000"), 1);
-    assert_eq!(run.said("took the most"), 0);
-    assert!(run.notices[0].contains("no program that fileguard may end"));
+    assert!(run.notices[0].contains("Not by a program of yours. Nothing is ended."));
 
     let mut run = Run::new("never = program10", vec![process(10, 100), root]);
     run.system.base = 45_000;
@@ -424,7 +420,7 @@ fn says_so_when_nothing_may_be_ended() {
     run.look(200);
     assert_eq!(run.signals(), []);
     assert_eq!(
-        run.said("10 program10 took the most, and it is on the list"),
+        run.said("10 program10 took the most, 59,900 files since 14:02, and it is on the list"),
         1
     );
 }
@@ -451,18 +447,19 @@ fn what_was_asked_counts_with_the_files_it_has_by_now() {
 }
 
 #[test]
-fn a_refusal_is_told_once_and_the_next_one_is_tried() {
+fn a_refusal_is_told_once_and_nobody_else_is_tried() {
     let mut run = Run::new("end = 40%", vec![process(10, 100), process(11, 100)]);
     run.system.manners.insert(10, Manner::Refuses);
     run.system.set(10, 50_000);
     run.system.set(11, 20_000);
     run.look(1000);
-    run.looks(50, 20);
-    assert_eq!(run.signals(), [(10, Signal::Ask), (11, Signal::Ask)]);
+    run.looks(500, 20);
+    assert_eq!(run.signals(), [(10, Signal::Ask)]);
     assert_eq!(
         run.said("could not end 10 program10: Operation not permitted"),
         1
     );
+    assert_eq!(run.said("nothing is ended: 10 program10 took the most"), 1);
 }
 
 #[test]
@@ -553,16 +550,136 @@ fn nobody_is_blamed_without_notes() {
         "the one that grew since the start"
     );
 
-    let mut run = Run::new("end = 40%", vec![steady, process(11, 15_000)]);
+    let mut run = Run::new("end = 40%", vec![steady, process(11, 65_000)]);
     run.looks(500, 20);
-    assert_eq!(run.signals(), [], "nobody grew");
-    run.system.base = 46_000;
-    run.look(1000);
+    assert_eq!(run.signals(), [], "nobody grew, although it is nearly full");
     assert_eq!(
-        run.signals(),
-        [(10, Signal::Ask)],
-        "nearly full: the largest"
+        run.said("nothing is ended: no program took 5,000 files since 14:02"),
+        1
     );
+}
+
+/// The table is full, somebody is known to have done it, and nothing of that may be ended.
+#[test]
+fn a_full_table_is_no_reason_to_end_another_one() {
+    let steady = process(13, 9000);
+    let normal = process(11, 100);
+    let run = |settings: &str, prepare: &dyn Fn(&mut Fake)| {
+        let mut run = Run::new(
+            settings,
+            vec![process(10, 100), normal.clone(), steady.clone()],
+        );
+        run.system.set(11, 5900);
+        prepare(&mut run.system);
+        run.look(1000);
+        run.looks(1500, 20);
+        run
+    };
+    let kept = run("end = 40%\nnever = program10", &|system| {
+        system.set(10, 80_000);
+    });
+    assert_eq!(kept.signals(), []);
+    let line = "nothing is ended: 10 program10 took the most, 79,900 files since 14:02, and it is on the list";
+    assert_eq!(kept.said(line), 1);
+    let last = kept.notices.last().unwrap();
+    assert_eq!(
+        last,
+        "Too many files are open / program10 took 79,900. It is on your list of programs that are never ended."
+    );
+
+    let hidden = run("end = 40%", &|system| system.base = 80_000);
+    assert_eq!(hidden.signals(), []);
+    assert_eq!(
+        hidden.said("nothing is ended: processes of the system or of other users"),
+        1
+    );
+
+    let removed = run("end = 40%", &|system| {
+        system.gone.insert(12);
+        system.set(12, 80_000);
+    });
+    assert_eq!(removed.signals(), []);
+
+    let lingers = run("end = 40%", &|system| {
+        system.set(10, 80_000);
+        system.manners.insert(10, Manner::Lingers);
+    });
+    assert_eq!(lingers.signals(), [(10, Signal::Ask), (10, Signal::Force)]);
+}
+
+#[test]
+fn no_force_when_another_one_took_more_meanwhile() {
+    for hidden in [false, true] {
+        let all = vec![process(9, 30_000), process(10, 100), process(12, 100)];
+        let mut run = Run::new("end = 40%\nnever = program12", all);
+        run.system.manners.insert(10, Manner::IgnoresAsking);
+        run.system.set(10, 11_000);
+        run.look(1000);
+        assert_eq!(run.signals(), [(10, Signal::Ask)]);
+        if hidden {
+            run.system.base = 20_000;
+        } else {
+            run.system.set(12, 20_000);
+        }
+        run.looks(1000, 20);
+        assert_eq!(run.signals(), [(10, Signal::Ask)]);
+        assert_eq!(
+            run.said("10 program10 is left alone now: another one took more"),
+            1
+        );
+        assert_eq!(run.said("nothing is ended: "), 1);
+    }
+}
+
+#[test]
+fn two_culprits_that_overtake_each_other_are_ended_one_by_one() {
+    let mut run = Run::new("end = 40%", vec![process(10, 100), process(11, 100)]);
+    for pid in [10, 11] {
+        run.system.manners.insert(pid, Manner::IgnoresAsking);
+    }
+    let mut files = 19_800;
+    while run.signals().len() < 4 && files < 200_000 {
+        files += 300;
+        for (pid, more) in [(10, files / 50 % 2 * 200), (11, files / 100 % 3 * 150)] {
+            if run.system.running.iter().any(|process| process.pid == pid) {
+                run.system.set(pid, files + more);
+            }
+        }
+        run.look(20);
+    }
+    let mut asked: Vec<i32> = Vec::new();
+    for (index, (pid, signal)) in run.signals().iter().enumerate() {
+        let expected = [Signal::Ask, Signal::Force][index % 2];
+        assert_eq!(*signal, expected, "{:?}", run.signals());
+        asked.push(*pid);
+    }
+    assert_eq!((asked[0], asked[2]), (asked[1], asked[3]));
+    assert_ne!(asked[0], asked[2]);
+    assert!(files < 70_000, "{files}");
+    assert_eq!(run.said("is left alone now"), 0);
+}
+
+#[test]
+fn the_last_warning_is_loud_and_comes_once() {
+    let mut run = Run::new("", vec![process(10, 100)]);
+    let mut loud = Vec::new();
+    for files in [30_000, 60_000, 85_000, 92_000, 93_000, 99_000] {
+        run.system.set(10, files);
+        let outcome = run.look(1000);
+        assert_eq!(outcome.room, files < 98_500);
+        loud.extend(outcome.notice.filter(|notice| notice.loud));
+    }
+    assert_eq!(loud.len(), 1);
+    assert_eq!(loud[0].title, "program10 opened 91,900 files");
+}
+
+#[test]
+fn entries_that_mean_nothing_are_named_while_programs_are_ended() {
+    let settings = "end = 40%\nnever = program10\nnever = nobody";
+    let mut run = Run::new(settings, vec![process(10, 100)]);
+    assert_eq!(run.guard.idle_entries(&mut run.system), ["nobody"]);
+    run.set("never = nobody");
+    assert_eq!(run.guard.idle_entries(&mut run.system), [] as [String; 0]);
 }
 
 #[test]
@@ -620,10 +737,13 @@ fn what_was_asked_is_spared_when_it_comes_on_the_list_or_ending_goes_off() {
 
 #[test]
 fn each_program_gets_its_own_time() {
-    let mut run = Run::new("end = 40%", vec![process(10, 100), process(11, 100)]);
+    let steady = process(9, 33_000);
+    let mut run = Run::new(
+        "end = 40%",
+        vec![steady, process(10, 100), process(11, 100)],
+    );
     run.system.manners.insert(10, Manner::IgnoresAsking);
     run.system.manners.insert(11, Manner::IgnoresAsking);
-    run.system.base = 33_000;
     run.system.set(10, 8000);
     run.look(1000);
     run.looks(520, 20);
@@ -657,5 +777,5 @@ fn a_program_without_a_file_is_never_ended() {
     run.system.set(10, 60_000);
     run.looks(100, 20);
     assert_eq!(run.signals(), []);
-    assert_eq!(run.said("took the most, and it could not be identified"), 1);
+    assert_eq!(run.said("and it could not be identified"), 1);
 }

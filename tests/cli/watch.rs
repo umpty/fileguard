@@ -191,6 +191,26 @@ fn a_program_that_comes_on_the_list_during_an_alarm_is_spared() {
     assert!(!read().contains("asked to end"), "{}", read());
 }
 
+/// The one on the list takes the most, and another program some files as programs do.
+#[test]
+fn another_program_does_not_pay_for_one_on_the_list() {
+    let _alone = alone();
+    let (warn, end) = limits();
+    let place = place("");
+    let kept = format!("spared-{}", std::process::id());
+    let mut arguments = vec!["--warn", &warn, "--end", &end, "--least", "800"];
+    arguments.extend(["--never", &kept, "--never", "nobody"]);
+    let mut watch = Watch::start(&place.settings, &arguments);
+    watch.wait_for("never = nobody means no program that runs now");
+    let mut innocent = runaway("editor", "", "1000");
+    wait_for("the innocent one", || holds(innocent.pid(), 1000));
+    let mut culprit = runaway("spared", "", "5500");
+    watch.wait_for(&format!("nothing is ended: {} spared-", culprit.pid()));
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert!(!innocent.is_gone() && !culprit.is_gone());
+    assert!(!watch.said.contains("asked to end"), "{}", watch.said);
+}
+
 #[test]
 fn a_mistake_during_an_alarm_ends_nothing() {
     let _alone = alone();
@@ -256,7 +276,7 @@ fn a_program_whose_file_is_gone_is_spared() {
     let mut updated = runaway("updated", "", "5500 1500");
     wait_for("the first files", || holds(updated.pid(), 300));
     std::fs::remove_file(updated.file()).unwrap();
-    watch.wait_for("took the most, and it could not be identified");
+    watch.wait_for("and it could not be identified");
     assert!(!updated.is_gone());
     assert!(!watch.said.contains("asked to end"), "{}", watch.said);
 }
@@ -275,7 +295,7 @@ fn a_directory_of_links_means_the_programs_behind_them() {
         "--warn", &warn, "--end", &end, "--least", "1000", "--never", bin,
     ];
     let mut watch = Watch::start(&place.settings, &arguments);
-    watch.wait_for("took the most, and it is on the list");
+    watch.wait_for("and it is on the list");
     assert!(!linked.is_gone());
     assert!(!watch.said.contains("asked to end"), "{}", watch.said);
 }
