@@ -127,6 +127,28 @@ expect 'nothing is ended: .* kept took the most' 'names the culprit'
 expect_not 'asked to end|by force' 'ends nothing'
 grep -q 'Too many open files in system' "$work/listed.out" && echo "ok   listed: the table was really full" || { echo "::error::listed: the table was never full"; status=1; }
 
+# The table stays above the limit and nothing may be ended. That can last, so it has to cost little.
+begin waiting --warn 20% --end 40% --least 5% --never kept
+RUNAWAY="60000" "$work/kept" > /dev/null 2>&1 &
+culprit=$!
+rest 3
+guard_pid=$(pgrep -x fileguard | head -n 1)
+seconds() {
+  ps -o time= -p "$guard_pid" | awk -F '[:.]' '{ print ($1 * 60 + $2) * 100 + $3 }'
+}
+before=$(seconds)
+rest 30
+used=$(($(seconds) - before))
+kill -9 "$culprit"
+finish
+expect 'nothing is ended: .* kept took the most' 'names the culprit'
+if [ "$used" -lt 100 ]; then
+  echo "ok   waiting: used $used hundredths of a second in 30 seconds"
+else
+  echo "::error::waiting: used $used hundredths of a second in 30 seconds"
+  status=1
+fi
+
 # The usual limits, against several processes that ignore a polite request.
 begin deaf --warn 20% --end 40% --least 5%
 (

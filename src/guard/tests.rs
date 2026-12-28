@@ -660,6 +660,31 @@ fn two_culprits_that_overtake_each_other_are_ended_one_by_one() {
 }
 
 #[test]
+fn looks_once_a_second_when_nothing_may_be_ended_and_at_once_when_it_grows() {
+    let all = vec![process(10, 100), process(11, 100), process(12, 100)];
+    let mut run = Run::new("end = 40%\nnever = program10", all);
+    run.system.set(10, 45_000);
+    run.look(1000);
+    assert_eq!(run.said("nothing is ended: "), 1);
+    let before = run.system.scans;
+    for turn in 0..1500 {
+        run.system.set(12, 100 + turn % 7 * 50);
+        run.look(20);
+    }
+    let scans = run.system.scans - before;
+    assert!((25..=32).contains(&scans), "{scans} in 30 seconds");
+
+    run.system.set(10, 20_000);
+    run.system.set(11, 21_000);
+    run.looks(50, 20);
+    let before = run.system.scans;
+    run.system.set(11, 26_000);
+    run.look(20);
+    assert_eq!(run.system.scans, before + 1, "fast growth is seen at once");
+    assert_eq!(run.signals(), [(11, Signal::Ask)]);
+}
+
+#[test]
 fn the_last_warning_is_loud_and_comes_once() {
     let mut run = Run::new("", vec![process(10, 100)]);
     let mut loud = Vec::new();
