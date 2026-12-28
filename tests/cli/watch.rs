@@ -1,7 +1,10 @@
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use crate::common::{Watch, fileguard, holds, open_now, runaway, shown, text, wait_for};
+use crate::common::{
+    Watch, fileguard, holds, may_end, open_now, program_at, runaway, shown, text, turns_ending_on,
+    wait_for,
+};
 
 /// These tests change how many files are open, so they run one at a time.
 fn alone() -> MutexGuard<'static, ()> {
@@ -354,8 +357,49 @@ fn a_closed_output_ends_the_guard() {
         ])
         .arg(crate::common::PROGRAM)
         .arg(&place.settings)
+        .env("FILEGUARD_TEST", std::process::id().to_string())
         .output()
         .unwrap();
     assert!(text(&output.stdout).contains("watches as process"));
     assert_eq!(text(&output.stderr), "");
+}
+
+/// A test that is ended by force cannot stop what it started.
+#[test]
+fn a_guard_for_a_test_stops_when_the_test_is_gone() {
+    let place = place("");
+    let settings = place.settings.to_str().unwrap();
+    let mut test = std::process::Command::new("/bin/sleep")
+        .arg("60")
+        .spawn()
+        .unwrap();
+    let mut guard = program_at(place.settings.parent().unwrap())
+        .args(["watch", "--notify", "off", "--settings", settings])
+        .env("FILEGUARD_TEST", test.id().to_string())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert_eq!(guard.try_wait().unwrap(), None);
+    test.kill().unwrap();
+    test.wait().unwrap();
+    wait_for("the guard stops", || guard.try_wait().unwrap().is_some());
+}
+
+#[test]
+fn tests_that_end_programs_run_in_a_virtual_mac_only() {
+    assert!(may_end(true, None).is_ok() && may_end(false, Some("1")).is_ok());
+    let refused = may_end(false, None).unwrap_err();
+    assert!(refused.contains("FILEGUARD_TESTS_MAY_END=1"), "{refused}");
+    assert!(may_end(false, Some("0")).is_err());
+    for (settings, arguments, on) in [
+        ("", &[][..], false),
+        ("warn = 9\nend = off\n", &["--warn", "9"], false),
+        ("end = 90%", &[], true),
+        (" end=auto", &[], true),
+        ("", &["--end", "9"], true),
+        ("", &["--end=9"], true),
+    ] {
+        assert_eq!(turns_ending_on(settings, arguments), on, "{settings}");
+    }
 }

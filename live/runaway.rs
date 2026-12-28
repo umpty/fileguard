@@ -1,12 +1,28 @@
 //! Opens files and keeps them, for tests. `RUNAWAY` holds how many, how many a second or 0, and
-//! by how many processes.
+//! by how many processes. It ends after a while, so that it never stays behind, and before that
+//! with its parent when `RUNAWAY_PARENT` holds the id of that.
 
 use std::fs::File;
 use std::io::{self, Write};
+use std::os::unix::process::parent_id;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+const LONGEST: Duration = Duration::from_secs(150);
+
 pub(crate) fn main() -> io::Result<()> {
+    let parent = std::env::var("RUNAWAY_PARENT").ok();
+    std::thread::spawn(move || {
+        let start = Instant::now();
+        while start.elapsed() < LONGEST
+            && parent
+                .as_ref()
+                .is_none_or(|parent| *parent == parent_id().to_string())
+        {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        std::process::exit(0);
+    });
     let words = std::env::var("RUNAWAY").map_err(io::Error::other)?;
     let numbers: Vec<u32> = words
         .split_whitespace()
@@ -21,6 +37,9 @@ pub(crate) fn main() -> io::Result<()> {
         let mut other = Command::new(program);
         other.args(std::env::args_os().skip(1));
         other.env("RUNAWAY", format!("{files} {speed}"));
+        if std::env::var_os("RUNAWAY_PARENT").is_some() {
+            other.env("RUNAWAY_PARENT", std::process::id().to_string());
+        }
         others.push(other.spawn()?);
     }
 

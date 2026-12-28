@@ -17,9 +17,11 @@ use crate::journal::{self, Journal, replace};
 use crate::kernel::{Mac, catch_stop, offset, stop_signal};
 use crate::notice::{About, Notice, Notices};
 use crate::settings::{Limits, Loaded, Options, Problem as Wrong, Settings};
-use crate::system::{System, Table};
+use crate::system::{System, Table, Target};
 use crate::text::{Number, clean, length, many, stamp};
 
+/// A build for tests stops with the process that this names.
+const TEST: &str = "FILEGUARD_TEST";
 const HOUSEKEEPING: Duration = Duration::from_secs(2);
 /// Files that have to be free before the guard opens one of its own.
 const SPARE: u64 = 500;
@@ -83,8 +85,13 @@ pub fn watch(order: Order, journal: Journal) -> Result<u8, Problem> {
     let table = mac.table().map_err(Problem::Table)?;
     let mut watcher = Watcher::new(&order, journal)?;
     let mut guard = watcher.greet(order.loaded, table)?;
+    let test = test(&mut mac);
     let start = Instant::now();
     loop {
+        if test.is_some_and(|test| test.is_none_or(|test| !mac.is_running(test))) {
+            watcher.write("stopped: the test is gone")?;
+            return Ok(0);
+        }
         if let Some(signal) = stop_signal() {
             watcher.write(&format!("stopped by signal {signal}"))?;
             return Ok(signal);
@@ -103,6 +110,18 @@ pub fn watch(order: Order, journal: Journal) -> Result<u8, Problem> {
             }
         }
     }
+}
+
+/// The test that this guard belongs to: none, one that is gone already, or one that runs.
+#[expect(clippy::option_option, reason = "these are three different answers")]
+fn test(mac: &mut Mac) -> Option<Option<Target>> {
+    let name = std::env::var(TEST)
+        .ok()
+        .filter(|_| cfg!(debug_assertions))?;
+    let pid: Option<i32> = name.parse().ok();
+    let mut processes = mac.processes().into_iter();
+    let found = processes.find(|process| Some(process.pid) == pid);
+    Some(found.and_then(|process| process.target()))
 }
 
 /// Everything around the guard: the log, the notifications and the files it runs from.

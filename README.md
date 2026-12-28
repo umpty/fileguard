@@ -14,7 +14,7 @@ It has nothing to do with viruses, permissions or the content of files.
 brew install umpty/tap/fileguard
 ```
 
-`brew upgrade` updates it. Without Homebrew, for the first time and for every update:
+`brew upgrade` updates it. This works without Homebrew, and also when Homebrew asks for newer Command Line Tools. It is the same for an update:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/umpty/install/main/install.sh | sh -s -- fileguard

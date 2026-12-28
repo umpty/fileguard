@@ -727,6 +727,28 @@ fn looks_once_a_second_when_nothing_may_be_ended_and_at_once_when_it_grows() {
     assert_eq!(run.signals(), [(11, Signal::Ask)]);
 }
 
+/// Between two looks at all processes, one that grows by a hundredth of the table starts another.
+#[test]
+fn growth_of_one_hundredth_is_looked_at_at_once_when_nothing_may_be_ended() {
+    let all = vec![process(10, 100), process(11, 100)];
+    let mut run = Run::new("end = 40%\nnever = program10", all);
+    run.system.set(10, 45_000);
+    run.look(1000);
+    assert_eq!(run.said("nothing is ended: "), 1);
+    let before = run.system.scans;
+    run.system.set(11, 1099);
+    run.look(20);
+    assert_eq!(run.system.scans, before, "less than a hundredth");
+    run.system.set(11, 1100);
+    run.look(20);
+    assert_eq!(run.system.scans, before + 1, "a hundredth");
+    run.look(20);
+    assert_eq!(run.system.scans, before + 1);
+    run.system.set(11, 47_000);
+    run.look(20);
+    assert_eq!(run.signals(), [(11, Signal::Ask)]);
+}
+
 #[test]
 fn the_last_warning_is_loud_and_comes_once() {
     let mut run = Run::new("", vec![process(10, 100)]);

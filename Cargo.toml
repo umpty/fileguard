@@ -1,6 +1,6 @@
 [package]
 name = "fileguard"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.100"
 description = "Warns before a runaway program uses up the open files of a Mac, says which one it is, and ends it if you want that"
