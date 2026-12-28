@@ -199,9 +199,9 @@ fn another_program_does_not_pay_for_one_on_the_list() {
     let place = place("");
     let kept = format!("spared-{}", std::process::id());
     let mut arguments = vec!["--warn", &warn, "--end", &end, "--least", "800"];
-    arguments.extend(["--never", &kept, "--never", "Dokcer"]);
+    arguments.extend(["--never", &kept, "--never", "nobody"]);
     let mut watch = Watch::start(&place.settings, &arguments);
-    watch.wait_for("never = Dokcer means no program that runs now");
+    watch.wait_for("never = nobody means no program that runs now");
     let mut innocent = runaway("editor", "", "1000");
     wait_for("the innocent one", || holds(innocent.pid(), 1000));
     let mut culprit = runaway("spared", "", "5500");

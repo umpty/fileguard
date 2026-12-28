@@ -647,10 +647,10 @@ fn the_last_warning_is_loud_and_comes_once() {
 
 #[test]
 fn entries_that_mean_nothing_are_named_while_programs_are_ended() {
-    let settings = "end = 40%\nnever = program10\nnever = Dokcer";
+    let settings = "end = 40%\nnever = program10\nnever = nobody";
     let mut run = Run::new(settings, vec![process(10, 100)]);
-    assert_eq!(run.guard.idle_entries(&mut run.system), ["Dokcer"]);
-    run.set("never = Dokcer");
+    assert_eq!(run.guard.idle_entries(&mut run.system), ["nobody"]);
+    run.set("never = nobody");
     assert_eq!(run.guard.idle_entries(&mut run.system), [] as [String; 0]);
 }
 

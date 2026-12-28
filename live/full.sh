@@ -37,7 +37,7 @@ begin() {
   guarding=$!
   for _ in {1..200}; do
     if sudo grep -q 'watches as process' "$log" 2> /dev/null; then break; fi
-    rest 0.1
+    sleep 0.1
   done
 }
 
@@ -144,11 +144,16 @@ grep -q 'Too many open files in system' "$work/deaf.out" && { echo "::error::dea
 # Many processes that each stay small.
 begin herd --warn 20% --end 40% --least 5%
 RUNAWAY="1500 0 60" "$work/runaway" > /dev/null 2>&1 &
-culprit=$!
-wait_until_gone "$culprit" || true
+rest 5
+open=$(sysctl -n kern.num_files)
 finish
 expect 'more of the same group' 'ends a group that did it together'
-expect 'calm again' 'the table is free again'
+if [ "$open" -lt 40000 ]; then
+  echo "ok   herd: the table is below the limit again"
+else
+  echo "::error::herd: $open files are still open"
+  status=1
+fi
 
 # A process that passes its files on: they close with the last of the family.
 begin fork --warn 20% --end 40% --least 5%

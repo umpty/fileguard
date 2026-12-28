@@ -443,7 +443,7 @@ fn show_status(json: bool) -> Result<u8, Failure> {
     let mut mac = Mac::new()?;
     let table = read_table()?;
     let mut problems = Vec::new();
-    let pid = place.running().unwrap_or_else(|error| {
+    let pid = place.running_now().unwrap_or_else(|error| {
         problems.push(format!("cannot read the log: {error}"));
         None
     });

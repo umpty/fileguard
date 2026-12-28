@@ -17,6 +17,7 @@ use crate::system::{Signal, System};
 use crate::text::clean;
 
 const LONGEST: Duration = Duration::from_secs(20);
+const A_MOMENT: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Error)]
 pub enum Problem {
@@ -150,6 +151,19 @@ impl Place {
             Ok(log) => Ok(holder(&log)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error),
+        }
+    }
+
+    /// The same, and looks for a moment longer when the guard is meant to be on: it lets go of its
+    /// log for an instant when it goes on with a new version.
+    pub fn running_now(&self) -> io::Result<Option<i32>> {
+        let start = Instant::now();
+        loop {
+            let found = self.running()?;
+            if found.is_some() || !self.agent.exists() || start.elapsed() > A_MOMENT {
+                return Ok(found);
+            }
+            std::thread::sleep(Duration::from_millis(50));
         }
     }
 

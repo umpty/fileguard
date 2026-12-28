@@ -457,7 +457,7 @@ mod tests {
         assert!(shown.recv_timeout(Duration::from_millis(300)).is_err());
         notices.send(notice(About::Settings, "line 1"));
         assert_eq!(
-            shown.recv().unwrap(),
+            shown.recv_timeout(Duration::from_secs(60)).unwrap(),
             "line 1",
             "another subject does not wait"
         );
