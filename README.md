@@ -57,7 +57,7 @@ The guard itself uses about 3 MB of memory and 0.02% of a processor core.
 
 ### Ending the program
 
-Off by default, and new: it has been tested in full tables, but not yet for long on many Macs. Ending a program can cost work. First put on the list what may never be ended, then turn it on in the settings:
+Off by default. Ending a program can cost work. First put on the list what may never be ended, then turn it on in the settings:
 
 ```
 never = postgres
